@@ -1,14 +1,21 @@
 import type { CardGrid } from "../core/cards";
+import { detectGrid } from "../core/grid";
 import {
-  type Frame,
+  type Point,
+  type Quad,
   type RawReading,
-  binarize,
-  cellRect,
-  clearEdges,
-  normalizePolarity,
-  otsu,
-  readingsToGrid,
+  VARIANTS,
+  applyH,
+  binarizeVariant,
+  cellAspect,
+  pointInQuad,
+  prepareInk,
+  quadArea,
+  resolveGrid,
+  squareToQuad,
+  suggestPsm,
   toGray,
+  warpCell,
 } from "../core/ocr";
 
 interface OcrWorker {
@@ -21,9 +28,8 @@ interface TesseractNS {
 }
 
 const MAX_SIDE = 1600;
-const MIN_FRAME = 40;
 const CELL_H = 96;
-const PAD = 16;
+const MIN_AREA = 1600;
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const url = (p: string): string => new URL(p, document.baseURI).href;
@@ -38,9 +44,11 @@ function ctx2d(cv: HTMLCanvasElement, willRead = false): CanvasRenderingContext2
 }
 
 let image: HTMLCanvasElement | null = null;
-let frame: Frame = { x0: 0, y0: 0, x1: 1, y1: 1 };
-let drag: { kind: "corner"; i: number } | { kind: "move"; dx: number; dy: number } | null = null;
+let gray: Uint8Array | null = null;
+let quad: Quad = defaultQuad(1, 1);
+let drag: { kind: "corner"; i: number } | { kind: "move"; start: Point; orig: Quad } | null = null;
 let workerPromise: Promise<OcrWorker> | null = null;
+let currentPsm = 8;
 let busy = false;
 let onDone: ((grid: CardGrid, low: boolean[][]) => void) | null = null;
 
@@ -74,8 +82,9 @@ function getWorker(): Promise<OcrWorker> {
       });
       await w.setParameters({
         tessedit_char_whitelist: "0123456789",
-        tessedit_pageseg_mode: "7",
+        tessedit_pageseg_mode: "8",
       });
+      currentPsm = 8;
       return w;
     })();
     workerPromise.catch(() => {
@@ -97,11 +106,21 @@ function setStatus(text: string): void {
   $("scanStatus").textContent = text;
 }
 
-function defaultFrame(w: number, h: number): Frame {
-  const side = Math.min(w * 0.84, h * 0.84);
+function defaultQuad(w: number, h: number): Quad {
+  const side = Math.min(w, h) * 0.84;
   const x0 = (w - side) / 2;
   const y0 = (h - side) / 2;
-  return { x0, y0, x1: x0 + side, y1: y0 + side };
+  return [
+    { x: x0, y: y0 },
+    { x: x0 + side, y: y0 },
+    { x: x0 + side, y: y0 + side },
+    { x: x0, y: y0 + side },
+  ];
+}
+
+function cloneQuad(q: Quad): Quad {
+  const [a, b, c, d] = q;
+  return [{ ...a }, { ...b }, { ...c }, { ...d }];
 }
 
 function draw(): void {
@@ -112,38 +131,45 @@ function draw(): void {
   const g = ctx2d(view);
   g.drawImage(image, 0, 0);
   const lw = Math.max(2, view.width / 300);
+  const m = squareToQuad(quad);
+  const at = (u: number, v: number): Point => applyH(m, u, v);
+
   g.lineWidth = lw;
   g.strokeStyle = "#facc15";
-  g.strokeRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
+  g.beginPath();
+  quad.forEach((p, i) => {
+    if (i === 0) {
+      g.moveTo(p.x, p.y);
+    } else {
+      g.lineTo(p.x, p.y);
+    }
+  });
+  g.closePath();
+  g.stroke();
+
   g.lineWidth = lw / 2;
+  g.beginPath();
   for (let k = 1; k < 5; k += 1) {
-    const x = frame.x0 + ((frame.x1 - frame.x0) * k) / 5;
-    const y = frame.y0 + ((frame.y1 - frame.y0) * k) / 5;
-    g.beginPath();
-    g.moveTo(x, frame.y0);
-    g.lineTo(x, frame.y1);
-    g.moveTo(frame.x0, y);
-    g.lineTo(frame.x1, y);
-    g.stroke();
+    const a = at(k / 5, 0);
+    const b = at(k / 5, 1);
+    const c = at(0, k / 5);
+    const d = at(1, k / 5);
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.moveTo(c.x, c.y);
+    g.lineTo(d.x, d.y);
   }
+  g.stroke();
+
   g.fillStyle = "#facc15";
-  for (const [x, y] of corners()) {
+  for (const p of quad) {
     g.beginPath();
-    g.arc(x, y, view.width / 42, 0, Math.PI * 2);
+    g.arc(p.x, p.y, view.width / 42, 0, Math.PI * 2);
     g.fill();
   }
 }
 
-function corners(): [number, number][] {
-  return [
-    [frame.x0, frame.y0],
-    [frame.x1, frame.y0],
-    [frame.x1, frame.y1],
-    [frame.x0, frame.y1],
-  ];
-}
-
-function pointer(e: PointerEvent): { x: number; y: number } {
+function pointer(e: PointerEvent): Point {
   const view = $<HTMLCanvasElement>("scanCanvas");
   const r = view.getBoundingClientRect();
   return {
@@ -162,8 +188,8 @@ function setupCanvas(): void {
     const reach = view.width / 10;
     let best = -1;
     let bestD = reach;
-    corners().forEach(([x, y], i) => {
-      const d = Math.hypot(p.x - x, p.y - y);
+    quad.forEach((c, i) => {
+      const d = Math.hypot(p.x - c.x, p.y - c.y);
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -171,8 +197,8 @@ function setupCanvas(): void {
     });
     if (best >= 0) {
       drag = { kind: "corner", i: best };
-    } else if (p.x > frame.x0 && p.x < frame.x1 && p.y > frame.y0 && p.y < frame.y1) {
-      drag = { kind: "move", dx: p.x - frame.x0, dy: p.y - frame.y0 };
+    } else if (pointInQuad(quad, p)) {
+      drag = { kind: "move", start: p, orig: cloneQuad(quad) };
     } else {
       return;
     }
@@ -186,22 +212,19 @@ function setupCanvas(): void {
     const W = image.width;
     const H = image.height;
     if (drag.kind === "corner") {
-      if (drag.i === 0 || drag.i === 3) {
-        frame.x0 = clamp(p.x, 0, frame.x1 - MIN_FRAME);
-      } else {
-        frame.x1 = clamp(p.x, frame.x0 + MIN_FRAME, W);
-      }
-      if (drag.i === 0 || drag.i === 1) {
-        frame.y0 = clamp(p.y, 0, frame.y1 - MIN_FRAME);
-      } else {
-        frame.y1 = clamp(p.y, frame.y0 + MIN_FRAME, H);
-      }
+      quad[drag.i] = { x: clamp(p.x, 0, W), y: clamp(p.y, 0, H) };
     } else {
-      const w = frame.x1 - frame.x0;
-      const h = frame.y1 - frame.y0;
-      const x0 = clamp(p.x - drag.dx, 0, W - w);
-      const y0 = clamp(p.y - drag.dy, 0, H - h);
-      frame = { x0, y0, x1: x0 + w, y1: y0 + h };
+      const xs = drag.orig.map((c) => c.x);
+      const ys = drag.orig.map((c) => c.y);
+      const dx = clamp(p.x - drag.start.x, -Math.min(...xs), W - Math.max(...xs));
+      const dy = clamp(p.y - drag.start.y, -Math.min(...ys), H - Math.max(...ys));
+      const [a, b, c, d] = drag.orig;
+      quad = [
+        { x: a.x + dx, y: a.y + dy },
+        { x: b.x + dx, y: b.y + dy },
+        { x: c.x + dx, y: c.y + dy },
+        { x: d.x + dx, y: d.y + dy },
+      ];
     }
     draw();
   };
@@ -222,7 +245,9 @@ async function loadFile(file: File): Promise<void> {
     const cv = document.createElement("canvas");
     cv.width = Math.max(1, Math.round(im.naturalWidth * s));
     cv.height = Math.max(1, Math.round(im.naturalHeight * s));
-    ctx2d(cv).drawImage(im, 0, 0, cv.width, cv.height);
+    const g = ctx2d(cv, true);
+    g.drawImage(im, 0, 0, cv.width, cv.height);
+    gray = toGray(g.getImageData(0, 0, cv.width, cv.height).data);
     image = cv;
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -231,50 +256,48 @@ async function loadFile(file: File): Promise<void> {
   view.width = image.width;
   view.height = image.height;
   view.hidden = false;
-  frame = defaultFrame(image.width, image.height);
+
+  let found: Quad | null = null;
+  try {
+    found = detectGrid(gray, image.width, image.height)?.quad ?? null;
+  } catch {
+    found = null;
+  }
+  quad = found ?? defaultQuad(image.width, image.height);
   draw();
   $<HTMLButtonElement>("scanRead").disabled = false;
-  setStatus("Ajuste a moldura amarela só sobre os 25 quadrados e toque em “Ler cartela”.");
+  setStatus(
+    found
+      ? "Grade detectada automaticamente. Confira se as linhas amarelas passam sobre as pretas; se não, arraste os cantos."
+      : "Não achei a grade sozinho. Arraste cada canto amarelo até o canto dos 25 quadrados (sem as letras B-I-N-G-O).",
+  );
 }
 
 /* ---------- leitura ---------- */
 
-function cellCanvas(row: number, col: number): HTMLCanvasElement {
-  if (!image) {
-    throw new Error("Sem imagem");
-  }
-  const rect = cellRect(frame, row, col, 0.1);
-  const sw = rect.x1 - rect.x0;
-  const sh = rect.y1 - rect.y0;
-  const w = Math.max(8, Math.round((sw * CELL_H) / sh));
-  const tmp = document.createElement("canvas");
-  tmp.width = w;
-  tmp.height = CELL_H;
-  const tg = ctx2d(tmp, true);
-  tg.drawImage(image, rect.x0, rect.y0, sw, sh, 0, 0, w, CELL_H);
-  const gray = toGray(tg.getImageData(0, 0, w, CELL_H).data);
-  const bin = clearEdges(normalizePolarity(binarize(gray, otsu(gray))), w, CELL_H, 4);
-
-  const out = document.createElement("canvas");
-  out.width = w + PAD * 2;
-  out.height = CELL_H + PAD * 2;
-  const og = ctx2d(out);
-  og.fillStyle = "#fff";
-  og.fillRect(0, 0, out.width, out.height);
-  const px = og.createImageData(w, CELL_H);
-  for (let i = 0; i < bin.length; i += 1) {
-    const v = bin[i] ?? 255;
+function toCanvas(data: Uint8Array, w: number, h: number): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  const g = ctx2d(cv);
+  const px = g.createImageData(w, h);
+  for (let i = 0; i < data.length; i += 1) {
+    const v = data[i] ?? 255;
     px.data[i * 4] = v;
     px.data[i * 4 + 1] = v;
     px.data[i * 4 + 2] = v;
     px.data[i * 4 + 3] = 255;
   }
-  og.putImageData(px, PAD, PAD);
-  return out;
+  g.putImageData(px, 0, 0);
+  return cv;
 }
 
 async function readCard(): Promise<void> {
-  if (!image || busy) {
+  if (!image || !gray || busy) {
+    return;
+  }
+  if (quadArea(quad) < MIN_AREA) {
+    setStatus("A moldura está pequena demais. Ajuste os cantos sobre a cartela.");
     return;
   }
   busy = true;
@@ -282,21 +305,38 @@ async function readCard(): Promise<void> {
   try {
     setStatus("Preparando o leitor…");
     const worker = await getWorker();
-    const readings: RawReading[][] = [[], [], [], [], []];
+    const h = squareToQuad(quad);
+    const outH = CELL_H;
+    const outW = clamp(Math.round(outH * cellAspect(quad)), 48, 192);
+    const readings: RawReading[][][] = Array.from({ length: 5 }, () =>
+      Array.from({ length: 5 }, () => [] as RawReading[]),
+    );
     let done = 0;
     for (let c = 0; c < 5; c += 1) {
       for (let r = 0; r < 5; r += 1) {
         if (c === 2 && r === 2) {
-          readings[c]?.push({ text: "", conf: 100 });
           continue;
         }
-        const res = await worker.recognize(cellCanvas(r, c));
-        readings[c]?.push({ text: res.data.text, conf: res.data.confidence });
+        const list = readings[c]?.[r];
+        for (const v of VARIANTS) {
+          const cell = warpCell(gray, image.width, image.height, h, r, c, outW, outH, v.inset);
+          const ink = prepareInk(binarizeVariant(cell, outW, outH, v.mode), outW, outH);
+          if (!ink) {
+            continue;
+          }
+          const psm = suggestPsm(ink.ratio);
+          if (psm !== currentPsm) {
+            await worker.setParameters({ tessedit_pageseg_mode: String(psm) });
+            currentPsm = psm;
+          }
+          const res = await worker.recognize(toCanvas(ink.data, ink.w, ink.h));
+          list?.push({ text: res.data.text, conf: res.data.confidence });
+        }
         done += 1;
         setStatus(`Lendo… ${done}/24`);
       }
     }
-    const { grid, low } = readingsToGrid(readings);
+    const { grid, low } = resolveGrid(readings);
     closeScanner();
     onDone?.(grid, low);
   } catch (err) {
@@ -314,6 +354,7 @@ async function readCard(): Promise<void> {
 
 export function openScanner(): void {
   image = null;
+  gray = null;
   $<HTMLCanvasElement>("scanCanvas").hidden = true;
   $<HTMLButtonElement>("scanRead").disabled = true;
   $("scanModal").hidden = false;
@@ -332,6 +373,7 @@ export function openScanner(): void {
 function closeScanner(): void {
   $("scanModal").hidden = true;
   image = null;
+  gray = null;
   dropWorker();
 }
 

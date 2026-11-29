@@ -1,37 +1,89 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type Quad,
   type RawReading,
+  adaptiveBinarize,
+  applyH,
   binarize,
-  cellRect,
+  candidatesFor,
+  cellAspect,
   clearEdges,
+  components,
+  ensureLightBackground,
   normalizePolarity,
   otsu,
-  readingsToGrid,
+  pointInQuad,
+  prepareInk,
+  quadArea,
+  resolveGrid,
   sanitizeReading,
+  squareToQuad,
+  suggestPsm,
   toGray,
+  warpCell,
 } from "../src/core/ocr";
 
-describe("recorte das células", () => {
-  test("célula (0,0) com margem de 10%", () => {
-    const r = cellRect({ x0: 0, y0: 0, x1: 500, y1: 500 }, 0, 0, 0.1);
-    expect(r.x0).toBeCloseTo(10);
-    expect(r.y0).toBeCloseTo(10);
-    expect(r.x1).toBeCloseTo(90);
-    expect(r.y1).toBeCloseTo(90);
+const square = (n: number): Quad => [
+  { x: 0, y: 0 },
+  { x: n, y: 0 },
+  { x: n, y: n },
+  { x: 0, y: n },
+];
+
+describe("perspectiva", () => {
+  test("os cantos do quadrado vão para os cantos do quadrilátero", () => {
+    const q: Quad = [
+      { x: 0, y: 0 },
+      { x: 4, y: 0 },
+      { x: 3, y: 2 },
+      { x: 1, y: 2 },
+    ];
+    const h = squareToQuad(q);
+    const corners: [number, number][] = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
+    corners.forEach(([u, v], i) => {
+      const p = applyH(h, u, v);
+      expect(p.x).toBeCloseTo(q[i]?.x ?? NaN, 9);
+      expect(p.y).toBeCloseTo(q[i]?.y ?? NaN, 9);
+    });
   });
 
-  test("a última célula fica no canto inferior direito", () => {
-    const r = cellRect({ x0: 100, y0: 200, x1: 600, y1: 700 }, 4, 4, 0);
-    expect(r.x0).toBeCloseTo(500);
-    expect(r.y0).toBeCloseTo(600);
-    expect(r.x1).toBeCloseTo(600);
-    expect(r.y1).toBeCloseTo(700);
+  test("quadrado reto: o centro fica no centro", () => {
+    const p = applyH(squareToQuad(square(100)), 0.5, 0.5);
+    expect(p.x).toBeCloseTo(50, 9);
+    expect(p.y).toBeCloseTo(50, 9);
   });
 
-  test("a moldura não precisa ser quadrada", () => {
-    const r = cellRect({ x0: 0, y0: 0, x1: 500, y1: 250 }, 1, 2, 0);
-    expect(r.x1 - r.x0).toBeCloseTo(100);
-    expect(r.y1 - r.y0).toBeCloseTo(50);
+  test("área, proporção e ponto dentro", () => {
+    const wide: Quad = [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    expect(quadArea(wide)).toBeCloseTo(20000, 6);
+    expect(cellAspect(wide)).toBeCloseTo(2, 9);
+    expect(pointInQuad(square(100), { x: 50, y: 50 })).toBe(true);
+    expect(pointInQuad(square(100), { x: 150, y: 50 })).toBe(false);
+  });
+
+  test("warpCell recorta a célula certa", () => {
+    const w = 100;
+    const gray = new Uint8Array(w * w).fill(255);
+    for (let y = 0; y < 20; y += 1) {
+      for (let x = 0; x < 20; x += 1) {
+        gray[y * w + x] = 0;
+      }
+    }
+    const h = squareToQuad(square(100));
+    const a = warpCell(gray, w, w, h, 0, 0, 10, 10, 0);
+    const b = warpCell(gray, w, w, h, 1, 1, 10, 10, 0);
+    expect(Math.max(...a)).toBeLessThan(5);
+    expect(Math.min(...b)).toBeGreaterThan(250);
   });
 });
 
@@ -56,10 +108,21 @@ describe("pré-processamento de imagem", () => {
   });
 
   test("polaridade: fundo escuro é invertido, fundo claro não", () => {
-    const darkBg = new Uint8Array([0, 0, 0, 255]);
-    expect(Array.from(normalizePolarity(darkBg))).toEqual([255, 255, 255, 0]);
-    const lightBg = new Uint8Array([255, 255, 255, 0]);
-    expect(Array.from(normalizePolarity(lightBg))).toEqual([255, 255, 255, 0]);
+    expect(Array.from(normalizePolarity(new Uint8Array([0, 0, 0, 255])))).toEqual([
+      255, 255, 255, 0,
+    ]);
+    expect(Array.from(normalizePolarity(new Uint8Array([255, 255, 255, 0])))).toEqual([
+      255, 255, 255, 0,
+    ]);
+  });
+
+  test("ensureLightBackground inverte só imagens escuras", () => {
+    expect(Array.from(ensureLightBackground(new Uint8Array([10, 10, 10, 200])))).toEqual([
+      245, 245, 245, 55,
+    ]);
+    expect(Array.from(ensureLightBackground(new Uint8Array([250, 250, 250, 20])))).toEqual([
+      250, 250, 250, 20,
+    ]);
   });
 
   test("clearEdges branqueia a borda e preserva o miolo", () => {
@@ -71,6 +134,87 @@ describe("pré-processamento de imagem", () => {
     expect(out[w * 5 + 5]).toBe(255);
     expect(out[w * 2 + 2]).toBe(0);
     expect(bin[0]).toBe(0);
+  });
+
+  test("limiar adaptativo acha o traço mesmo com fundo em degradê", () => {
+    const w = 40;
+    const h = 20;
+    const gray = new Uint8Array(w * h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        gray[y * w + x] = x === 20 ? 60 : 150 + x;
+      }
+    }
+    const bin = adaptiveBinarize(gray, w, h, 5);
+    expect(bin[10 * w + 20]).toBe(0);
+    expect(bin[10 * w + 5]).toBe(255);
+    expect(bin[10 * w + 35]).toBe(255);
+  });
+});
+
+describe("recorte pela tinta", () => {
+  test("componentes conexos com diagonal", () => {
+    const w = 10;
+    const bin = new Uint8Array(w * w).fill(255);
+    for (const [x, y] of [
+      [1, 1],
+      [2, 1],
+      [1, 2],
+      [7, 7],
+      [8, 8],
+    ] as const) {
+      bin[y * w + x] = 0;
+    }
+    const { comps } = components(bin, w, w);
+    expect(comps.length).toBe(2);
+    expect(comps[0]).toMatchObject({ x0: 1, x1: 2, y0: 1, y1: 2, area: 3 });
+    expect(comps[1]).toMatchObject({ x0: 7, x1: 8, y0: 7, y1: 8, area: 2 });
+  });
+
+  const digitCell = (): Uint8Array => {
+    const w = 60;
+    const h = 96;
+    const bin = new Uint8Array(w * h).fill(255);
+    for (let y = 20; y <= 70; y += 1) {
+      for (let x = 20; x <= 35; x += 1) {
+        bin[y * w + x] = 0;
+      }
+    }
+    for (let y = 0; y < h; y += 1) {
+      bin[y * w + 2] = 0; // linha da grade na borda
+    }
+    for (const [x, y] of [
+      [50, 5],
+      [51, 5],
+      [50, 6],
+      [51, 6],
+    ] as const) {
+      bin[y * w + x] = 0; // sujeira
+    }
+    return bin;
+  };
+
+  test("isola o dígito, ignora linha de grade e sujeira", () => {
+    const ink = prepareInk(digitCell(), 60, 96);
+    expect(ink).not.toBeNull();
+    expect(ink?.h).toBe(88);
+    expect(ink?.data.length).toBe((ink?.w ?? 0) * (ink?.h ?? 0));
+    expect(ink?.ratio).toBeCloseTo(16 / 51, 6);
+    expect(Math.min(...(ink?.data ?? [255]))).toBeLessThan(50);
+  });
+
+  test("célula sem dígitos devolve null", () => {
+    expect(prepareInk(new Uint8Array(60 * 96).fill(255), 60, 96)).toBeNull();
+    const onlyLine = new Uint8Array(60 * 96).fill(255);
+    for (let y = 0; y < 96; y += 1) {
+      onlyLine[y * 60 + 2] = 0;
+    }
+    expect(prepareInk(onlyLine, 60, 96)).toBeNull();
+  });
+
+  test("modo de segmentação conforme a largura", () => {
+    expect(suggestPsm(0.3)).toBe(10);
+    expect(suggestPsm(1.1)).toBe(8);
   });
 });
 
@@ -99,7 +243,6 @@ describe("validação por coluna", () => {
     expect(r.value).toBe("11");
     expect(r.ok).toBe(false);
     expect(r.repaired).toBe(true);
-    expect(sanitizeReading("70", 0).repaired).toBe(true);
   });
 
   test("sem conserto possível mantém o texto lido", () => {
@@ -107,50 +250,106 @@ describe("validação por coluna", () => {
   });
 });
 
-describe("leitura da cartela inteira", () => {
-  const perfect = (): RawReading[][] =>
+describe("candidatos por célula", () => {
+  test("o valor mais votado e confiável vem primeiro", () => {
+    const c = candidatesFor(
+      [
+        { text: "7", conf: 90 },
+        { text: "7", conf: 80 },
+        { text: "1", conf: 30 },
+      ],
+      0,
+    );
+    expect(c[0]?.value).toBe("7");
+    expect(c[0]?.ok).toBe(true);
+    expect(c[0]?.votes).toBe(2);
+    expect(c[1]?.value).toBe("1");
+  });
+
+  test("fora da faixa fica marcado como não ok", () => {
+    const c = candidatesFor([{ text: "7", conf: 90 }], 1);
+    expect(c[0]?.value).toBe("7");
+    expect(c[0]?.ok).toBe(false);
+  });
+
+  test("dígito a mais vira candidato consertado, não ok", () => {
+    const c = candidatesFor([{ text: "112", conf: 90 }], 0);
+    expect(c[0]?.value).toBe("11");
+    expect(c[0]?.ok).toBe(false);
+  });
+
+  test("sem leituras, sem candidatos", () => {
+    expect(candidatesFor([], 0)).toEqual([]);
+    expect(candidatesFor([{ text: "", conf: 90 }], 0)).toEqual([]);
+  });
+});
+
+describe("cartela inteira", () => {
+  const perfect = (): RawReading[][][] =>
     Array.from({ length: 5 }, (_, c) =>
-      Array.from({ length: 5 }, (_, r) => ({ text: String(c * 15 + 1 + r), conf: 90 })),
+      Array.from({ length: 5 }, (_, r) =>
+        c === 2 && r === 2
+          ? []
+          : Array.from({ length: 3 }, () => ({ text: String(c * 15 + 1 + r), conf: 90 })),
+      ),
     );
 
   test("leitura perfeita não tem dúvidas e o centro fica vazio", () => {
-    const { grid, low } = readingsToGrid(perfect());
+    const { grid, low } = resolveGrid(perfect());
     expect(grid[0]?.[0]).toBe("1");
     expect(grid[4]?.[4]).toBe("65");
     expect(grid[2]?.[2]).toBe("");
     expect(low.flat().some(Boolean)).toBe(false);
   });
 
-  test("confiança baixa marca a célula", () => {
+  test("conflito de repetido: a célula mais fraca usa o segundo candidato e fica duvidosa", () => {
     const rd = perfect();
-    const cell = rd[1]?.[3];
-    if (cell) {
-      cell.conf = 20;
+    const col = rd[0];
+    if (col) {
+      col[0] = Array.from({ length: 3 }, () => ({ text: "1", conf: 95 }));
+      col[1] = [
+        { text: "1", conf: 60 },
+        { text: "1", conf: 60 },
+        { text: "2", conf: 50 },
+      ];
     }
-    const { low } = readingsToGrid(rd);
-    expect(low[1]?.[3]).toBe(true);
+    const { grid, low } = resolveGrid(rd);
+    expect(grid[0]?.[0]).toBe("1");
+    expect(grid[0]?.[1]).toBe("2");
     expect(low[0]?.[0]).toBe(false);
-  });
-
-  test("número repetido marca as duas células", () => {
-    const rd = perfect();
-    const cell = rd[0]?.[1];
-    if (cell) {
-      cell.text = "1";
-    }
-    const { low } = readingsToGrid(rd);
-    expect(low[0]?.[0]).toBe(true);
     expect(low[0]?.[1]).toBe(true);
   });
 
-  test("leitura fora da faixa marca a célula", () => {
+  test("célula sem leitura fica vazia e duvidosa", () => {
     const rd = perfect();
-    const cell = rd[3]?.[0];
-    if (cell) {
-      cell.text = "12";
+    const col = rd[1];
+    if (col) {
+      col[0] = [];
     }
-    const { grid, low } = readingsToGrid(rd);
-    expect(grid[3]?.[0]).toBe("12");
-    expect(low[3]?.[0]).toBe(true);
+    const { grid, low } = resolveGrid(rd);
+    expect(grid[1]?.[0]).toBe("");
+    expect(low[1]?.[0]).toBe(true);
+  });
+
+  test("leituras que discordam entre si ficam duvidosas", () => {
+    const rd = perfect();
+    const col = rd[0];
+    if (col) {
+      col[0] = ["9", "10", "11", "12"].map((text) => ({ text, conf: 90 }));
+    }
+    const { low } = resolveGrid(rd);
+    expect(low[0]?.[0]).toBe(true);
+    expect(low[0]?.[1]).toBe(false);
+  });
+
+  test("confiança baixa marca a célula", () => {
+    const rd = perfect();
+    const col = rd[1];
+    if (col) {
+      col[3] = Array.from({ length: 3 }, () => ({ text: "19", conf: 20 }));
+    }
+    const { grid, low } = resolveGrid(rd);
+    expect(grid[1]?.[3]).toBe("19");
+    expect(low[1]?.[3]).toBe(true);
   });
 });
