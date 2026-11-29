@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Bingo 75: chance de vitória ao vivo</title>
 <style>
-:root { color-scheme: light dark; --hit: #16a34a; --miss: #6b7280; --line: #9ca3af55; }
+:root { color-scheme: light dark; --hit: #16a34a; --miss: #6b7280; --line: #9ca3af55; --gold: #facc15; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; margin: 0; }
 body {
@@ -36,6 +36,10 @@ label { font-size: .85rem; display: inline-flex; align-items: center; gap: 4px; 
 .left { display: flex; flex-direction: column; min-height: 0; }
 .right { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
 
+.tabs { display: flex; gap: 6px; margin-bottom: 4px; }
+.tabs button { flex: 1; padding: 4px 8px; }
+.tabs button[aria-pressed="true"] { background: #2563eb; color: #fff; border-color: #2563eb; }
+
 .board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .col { display: grid; grid-template-rows: auto repeat(15, 1fr); gap: 3px; min-height: 0; }
 .h { text-align: center; font-weight: 700; }
@@ -45,19 +49,50 @@ label { font-size: .85rem; display: inline-flex; align-items: center; gap: 4px; 
 .ball[data-state="miss"] { background: var(--miss); color: #fff; border-color: var(--miss); text-decoration: line-through; }
 .ball[data-other="1"] { outline: 2px solid #f59e0b; outline-offset: -2px; }
 .ball[data-mine="1"] { outline: 2px solid #2563eb; outline-offset: -2px; font-weight: 700; }
+.ball[data-need="1"] { background: var(--gold); color: #000; border-color: #eab308; font-weight: 800; outline: 3px solid #f59e0b; outline-offset: -3px; animation: pulse 1s infinite; }
 .hint { font-size: .75rem; opacity: .7; margin: 4px 0 0; }
+
+@keyframes pulse { 50% { transform: scale(1.08); box-shadow: 0 0 10px var(--gold); } }
+@keyframes flash { from { background: #16a34a; } to { background: #dc2626; } }
+@media (prefers-reduced-motion: reduce) { .ball[data-need="1"], .cell[data-s="last"], .alert { animation: none; } }
+
+.cardsview { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; align-content: start; }
+.mini { border: 2px solid var(--line); border-radius: 10px; padding: 6px; }
+.mini.one { border-color: #eab308; }
+.mini.bingo { border-color: #16a34a; background: #16a34a22; }
+.mt { font-size: .8rem; margin-bottom: 4px; }
+.mg { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; }
+.hd { padding: 4px 0; font-weight: 700; font-size: .9rem; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 4px; }
+.hd[data-on="1"] { background: var(--miss); color: #fff; text-decoration: line-through; }
+.cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 4px; font-size: .85rem; }
+.cell[data-s="drawn"] { background: var(--hit); color: #fff; }
+.cell[data-s="last"] { background: var(--gold); color: #000; font-weight: 800; animation: pulse 1s infinite; }
+.cell[data-s="free"] { opacity: .6; }
 
 .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.two { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .card { padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
 .lbl { font-size: .72rem; opacity: .8; }
 .big { font-size: clamp(1.3rem, 4.5vh, 2.2rem); font-weight: 700; line-height: 1.1; }
+.mid { font-size: 1.15rem; font-weight: 700; line-height: 1.1; }
 #bigMe { color: #2563eb; }
 #bigOther { color: #dc2626; }
+#bestVal { color: #16a34a; }
+#worstVal { color: #b45309; }
 #sub, #status, #both, #note, #cardsInfo { opacity: .85; font-size: .8rem; }
 #err { color: #dc2626; font-size: .8rem; }
 #note { color: #b45309; opacity: 1; }
-.bingo { color: #16a34a; font-size: 1.1rem; }
+.bingo-text { color: #16a34a; font-size: 1.1rem; }
+.oneaway { background: var(--gold); color: #000; border-radius: 8px; padding: 6px 10px; font-size: .95rem; }
+.oneaway b { font-size: 1.3rem; }
+
+.hist { min-width: 0; }
+.chips { display: flex; gap: 4px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px; }
+.chip { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: .8rem; }
+.chip.last { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 700; }
+@media (min-width: 701px) { .chips { flex-wrap: wrap; max-height: 5.5em; overflow: auto; } }
+
 table { border-collapse: collapse; width: 100%; font-size: .8rem; }
 td, th { padding: 1px 8px 1px 0; text-align: left; font-weight: normal; }
 th { opacity: .7; }
@@ -66,6 +101,11 @@ svg { width: 100%; flex: 1; min-height: 0; }
 .bar { display: flex; gap: 6px; align-items: center; }
 .bar input { flex: 1; min-width: 0; text-align: center; }
 .bar button { padding: 8px 12px; }
+
+.alert { position: fixed; inset: 0 0 auto 0; z-index: 30; color: #fff; text-align: center; display: flex; flex-direction: column; gap: 6px; align-items: center;
+  padding: max(14px, env(safe-area-inset-top)) 12px 14px; animation: flash .7s infinite alternate; }
+.alert b { font-size: 1.6rem; }
+.alert button { font-weight: 700; padding: 8px 18px; }
 
 .modal { position: fixed; inset: 0; background: #0008; display: flex; align-items: center; justify-content: center; z-index: 20; }
 .dialog { background: Canvas; color: CanvasText; padding: 14px; border-radius: 12px; width: min(380px, 94vw); max-height: 90dvh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
@@ -83,13 +123,19 @@ svg { width: 100%; flex: 1; min-height: 0; }
   .left { flex: 1; min-height: 0; }
   h1 { font-size: .9rem; }
   .big { font-size: 1.5rem; }
-  #sub, #both, .hint, table, svg { display: none; }
-  #cardsInfo { max-height: 3.4em; overflow: hidden; }
+  .mid { font-size: 1rem; }
+  #sub, #both, #cardsInfo, .hint, table, svg, .hist .lbl { display: none; }
   .ball { font-size: clamp(.7rem, 2.1vh, .95rem); }
 }
 </style>
 </head>
 <body>
+<div id="alert" class="alert" hidden>
+  <b id="alertText"></b>
+  <span>Pare o jogo e leve a cartela para a banca conferir.</span>
+  <button id="ack">Conferido</button>
+</div>
+
 <header class="top">
   <h1>Bingo 75: chance ao vivo</h1>
   <div class="btns">
@@ -100,8 +146,13 @@ svg { width: 100%; flex: 1; min-height: 0; }
 
 <main class="layout">
   <section class="left">
+    <div class="tabs">
+      <button id="tabBalls" aria-pressed="true">Bolas</button>
+      <button id="tabCards" aria-pressed="false">Minhas cartelas</button>
+    </div>
     <div id="board" class="board"></div>
-    <p class="hint">Toque na bola que saiu. Verde = na cartela em foco · cinza com laranja = só em outra cartela sua · cinza riscado = em nenhuma · contorno azul = falta sair.</p>
+    <div id="cardsView" class="cardsview" hidden></div>
+    <p id="hint" class="hint">Toque na bola que saiu. Verde = na cartela em foco · cinza com laranja = só em outra cartela sua · cinza riscado = em nenhuma · amarelo = falta só essa para bater.</p>
   </section>
   <section class="right">
     <div class="row">
@@ -112,6 +163,15 @@ svg { width: 100%; flex: 1; min-height: 0; }
       <div class="card"><div class="lbl">Você</div><div class="big" id="bigMe">–</div></div>
       <div class="card"><div class="lbl">Outro</div><div class="big" id="bigOther">–</div></div>
       <div class="card"><div class="lbl">Ninguém</div><div class="big" id="bigNobody">–</div></div>
+    </div>
+    <div class="two">
+      <div class="card" id="bestCard" hidden><div class="lbl" id="bestLbl">Melhor cartela</div><div class="mid" id="bestVal">–</div></div>
+      <div class="card" id="worstCard" hidden><div class="lbl" id="worstLbl">Pior cartela</div><div class="mid" id="worstVal">–</div></div>
+    </div>
+    <div id="oneAway" class="oneaway" hidden></div>
+    <div class="hist">
+      <div class="lbl">Chamadas (mais recente primeiro)</div>
+      <div id="history" class="chips"></div>
     </div>
     <div id="cardsInfo"></div>
     <div id="sub"></div>

@@ -1,5 +1,14 @@
 import { type CardGrid, emptyCard, ownership, parseCard } from "../core/cards";
-import { computeLive } from "../core/live";
+import { cardCurves, computeLive } from "../core/live";
+import {
+  type CardStatus,
+  bestWorst,
+  cardCells,
+  cardStatus,
+  finishersOf,
+  historyList,
+  pendingWinners,
+} from "../core/status";
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 
 const LETTERS = ["B", "I", "N", "G", "O"] as const;
@@ -10,11 +19,17 @@ const STATE = "bingo75:state:v1";
 const drawn: boolean[] = new Array<boolean>(75).fill(false);
 let order: number[] = [];
 let grids: CardGrid[] = [];
+let claimed: boolean[][] = [];
+let acked: number[] = [];
+let pending: number[] = [];
+let statuses: { index: number; status: CardStatus }[] = [];
 let focus = 0;
 let editing = 0;
 let regime: VictoryRegime = "full_card";
 let target: ColumnLetter = "B";
 let focusSig = "";
+let view: "balls" | "cards" = "balls";
+let lastWinSig = "";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pct = (x: number): string => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
@@ -22,6 +37,7 @@ const readInt = (id: string, min: number, max: number, fallback: number): number
   const v = Number.parseInt($<HTMLInputElement>(id).value, 10);
   return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
 };
+const noClaims = (): boolean[] => [false, false, false, false, false];
 
 /* ---------- armazenamento ---------- */
 
@@ -31,6 +47,13 @@ const isGrid = (g: unknown): g is CardGrid =>
   g.every(
     (col) => Array.isArray(col) && col.length === 5 && col.every((x) => typeof x === "string"),
   );
+
+function ensureClaimed(): void {
+  while (claimed.length < grids.length) {
+    claimed.push(noClaims());
+  }
+  claimed.length = grids.length;
+}
 
 function loadCards(): void {
   try {
@@ -63,6 +86,8 @@ function saveState(): void {
         regime,
         target,
         focus,
+        claimed,
+        acked,
         unknown: readInt("unknown", 0, 10000, 0),
         others: readInt("others", 0, 1000, 10),
         horizon: readInt("horizon", 1, 75, 1),
@@ -97,6 +122,16 @@ function loadState(): void {
     if (typeof s.focus === "number") {
       focus = s.focus;
     }
+    if (Array.isArray(s.claimed)) {
+      claimed = s.claimed.map((x) =>
+        Array.isArray(x) && x.length === 5 && x.every((v) => typeof v === "boolean")
+          ? (x as boolean[])
+          : noClaims(),
+      );
+    }
+    if (Array.isArray(s.acked)) {
+      acked = s.acked.filter((x): x is number => typeof x === "number");
+    }
     for (const key of ["unknown", "others", "horizon"] as const) {
       if (typeof s[key] === "number") {
         $<HTMLInputElement>(key).value = String(s[key]);
@@ -113,6 +148,7 @@ function loadState(): void {
 interface Reg {
   index: number;
   own: boolean[];
+  mask: boolean[];
 }
 
 function registered(): Reg[] {
@@ -120,7 +156,7 @@ function registered(): Reg[] {
   grids.forEach((g, index) => {
     const p = parseCard(g);
     if (p.complete) {
-      out.push({ index, own: ownership(p.numbers) });
+      out.push({ index, own: ownership(p.numbers), mask: claimed[index] ?? noClaims() });
     }
   });
   return out;
@@ -192,7 +228,43 @@ $("reset").onclick = () => {
   }
   drawn.fill(false);
   order = [];
+  acked = [];
+  for (const row of claimed) {
+    row.fill(false);
+  }
   render();
+};
+
+$("ack").onclick = () => {
+  acked = [...new Set([...acked, ...pending])];
+  render();
+};
+
+/* ---------- abas ---------- */
+
+function setView(v: "balls" | "cards"): void {
+  view = v;
+  $("board").hidden = v !== "balls";
+  $("cardsView").hidden = v !== "cards";
+  $("hint").hidden = v !== "balls";
+  $("tabBalls").setAttribute("aria-pressed", String(v === "balls"));
+  $("tabCards").setAttribute("aria-pressed", String(v === "cards"));
+  render();
+}
+$("tabBalls").onclick = () => setView("balls");
+$("tabCards").onclick = () => setView("cards");
+
+$("cardsView").onclick = (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-claim]");
+  if (!el) {
+    return;
+  }
+  const [j, c] = (el.dataset.claim ?? "").split(",").map(Number);
+  const row = claimed[j ?? -1];
+  if (row && c !== undefined && c >= 0 && c < 5) {
+    row[c] = !row[c];
+    render();
+  }
 };
 
 /* ---------- ajustes ---------- */
@@ -313,6 +385,7 @@ $<HTMLSelectElement>("cardSel").onchange = (e) => {
 };
 $("addCard").onclick = () => {
   grids.push(emptyCard());
+  claimed.push(noClaims());
   editing = grids.length - 1;
   saveCards();
   renderEditor();
@@ -320,6 +393,8 @@ $("addCard").onclick = () => {
 };
 $("removeCard").onclick = () => {
   grids.splice(editing, 1);
+  claimed.splice(editing, 1);
+  acked = [];
   saveCards();
   renderEditor();
   render();
@@ -359,48 +434,16 @@ function drawCurves(
 }
 
 function clearResult(): void {
-  for (const id of ["bigMe", "bigOther", "bigNobody"]) {
+  for (const id of ["bigMe", "bigOther", "bigNobody", "bestVal", "worstVal"]) {
     $(id).textContent = "–";
   }
   for (const id of ["sub", "both", "note", "cardsInfo"]) {
     $(id).textContent = "";
   }
+  $("bestCard").hidden = true;
+  $("worstCard").hidden = true;
   $("table").innerHTML = "";
   $("curve").innerHTML = "";
-}
-
-/** Quantos números faltam para ganhar no regime atual, e em quais colunas. */
-function toGo(need: readonly number[]): { count: number; cols: number[] } {
-  if (regime === "full_card") {
-    return {
-      count: need.reduce((a, b) => a + b, 0),
-      cols: need.map((n, c) => (n > 0 ? c : -1)).filter((c) => c >= 0),
-    };
-  }
-  if (regime === "specific_column") {
-    const t = LETTERS.indexOf(target);
-    return { count: need[t] ?? 0, cols: [t] };
-  }
-  let best = 0;
-  need.forEach((n, c) => {
-    if (n < (need[best] ?? 99)) {
-      best = c;
-    }
-  });
-  return { count: need[best] ?? 0, cols: [best] };
-}
-
-function missingNumbers(own: readonly boolean[], cols: readonly number[]): number[] {
-  const out: number[] = [];
-  for (const c of cols) {
-    for (let i = 0; i < 15; i += 1) {
-      const idx = c * 15 + i;
-      if (own[idx] === true && !drawn[idx]) {
-        out.push(idx + 1);
-      }
-    }
-  }
-  return out;
 }
 
 function syncFocus(reg: readonly Reg[]): Reg | undefined {
@@ -421,8 +464,82 @@ function syncFocus(reg: readonly Reg[]): Reg | undefined {
   return found;
 }
 
+function renderAlert(): void {
+  if (pending.length === 0) {
+    $("alert").hidden = true;
+    lastWinSig = "";
+    return;
+  }
+  const names = pending.map((i) => {
+    const st = statuses.find((s) => s.index === i)?.status;
+    const cols = st && st.hitCols.length > 0 ? ` (coluna ${st.hitCols.join(", ")})` : "";
+    return `Cartela ${i + 1}${cols}`;
+  });
+  $("alertText").textContent = `BINGO! ${names.join(" · ")}`;
+  $("alert").hidden = false;
+  const sig = pending.join(",");
+  if (sig !== lastWinSig) {
+    navigator.vibrate?.([300, 100, 300, 100, 300]);
+  }
+  lastWinSig = sig;
+}
+
+function renderOneAway(): void {
+  const one = statuses.filter((s) => s.status.finishers.length > 0);
+  const box = $("oneAway");
+  box.hidden = one.length === 0;
+  box.innerHTML = one.length
+    ? `⭐ Falta 1: ${one
+        .map((s) => `<b>${s.status.finishers.join(" ou ")}</b> (cartela ${s.index + 1})`)
+        .join(" · ")}`
+    : "";
+}
+
+function renderHistory(): void {
+  const h = historyList(order);
+  $("history").innerHTML = h.length
+    ? h.map((l, i) => `<span class="chip${i === 0 ? " last" : ""}">${l}</span>`).join("")
+    : '<span class="small">Nenhuma bola ainda</span>';
+}
+
+function renderCardsView(): void {
+  if (view !== "cards") {
+    return;
+  }
+  const byIndex = new Map(statuses.map((s) => [s.index, s.status]));
+  $("cardsView").innerHTML =
+    grids
+      .map((g, j) => {
+        const st = byIndex.get(j);
+        const mask = claimed[j] ?? [];
+        const cells = cardCells(g, drawn, new Set(st?.finishers ?? []));
+        const cls = st?.bingo ? "bingo" : st && st.finishers.length > 0 ? "one" : "";
+        const title = !st
+          ? "incompleta"
+          : st.dead
+            ? "sem chance"
+            : st.bingo
+              ? "BATEU!"
+              : `faltam ${st.count}`;
+        const head = LETTERS.map(
+          (l, c) =>
+            `<button class="hd" data-claim="${j},${c}" data-on="${mask[c] ? 1 : 0}">${l}${mask[c] ? "✓" : ""}</button>`,
+        ).join("");
+        const body = cells
+          .flat()
+          .map(
+            (cell) =>
+              `<div class="cell" data-s="${cell.state}">${cell.state === "free" ? "★" : (cell.n ?? "")}</div>`,
+          )
+          .join("");
+        return `<div class="mini ${cls}"><div class="mt"><b>Cartela ${j + 1}</b> · ${title}</div><div class="mg">${head}${body}</div></div>`;
+      })
+      .join("") ||
+    '<div class="small">Nenhuma cartela cadastrada. Use o botão “Cartelas” no topo.</div>';
+}
+
 function render(): void {
-  saveState();
+  ensureClaimed();
   const reg = registered();
   const focusReg = syncFocus(reg);
   const unknown = readInt("unknown", 0, 10000, 0);
@@ -431,6 +548,16 @@ function render(): void {
   $("openCards").textContent =
     `Cartelas (${reg.length}${grids.length > reg.length ? `/${grids.length}` : ""})`;
 
+  statuses = reg.map((x) => ({
+    index: x.index,
+    status: cardStatus(x.own, drawn, regime, target, x.mask),
+  }));
+  const pw = pendingWinners(statuses, acked);
+  pending = pw.pending;
+  acked = pw.acked;
+  saveState();
+
+  const finishing = new Set(finishersOf(statuses.map((s) => s.status)));
   buttons.forEach((b, i) => {
     const isDrawn = drawn[i] === true;
     const onFocus = focusReg?.own[i] === true;
@@ -438,7 +565,13 @@ function render(): void {
     b.dataset.state = !isDrawn ? "none" : onFocus ? "hit" : "miss";
     b.dataset.other = isDrawn && !onFocus && onAny ? "1" : "0";
     b.dataset.mine = !isDrawn && onFocus ? "1" : "0";
+    b.dataset.need = !isDrawn && finishing.has(i + 1) ? "1" : "0";
   });
+
+  renderAlert();
+  renderOneAway();
+  renderHistory();
+  renderCardsView();
 
   const r = computeLive(
     drawn,
@@ -447,6 +580,7 @@ function render(): void {
     target,
     others,
     unknown,
+    reg.map((x) => x.mask),
   );
   $("status").textContent = `Sorteadas: ${r.drawn}`;
   $("err").textContent = r.error ?? "";
@@ -477,6 +611,26 @@ function render(): void {
     : others === 0
       ? pct(1 - (me[mm] ?? 0))
       : "–";
+
+  // melhor e pior cartela, separadamente
+  const curves = cardCurves(
+    drawn,
+    reg.map((x) => x.own),
+    reg.map((x) => x.mask),
+    regime,
+    target,
+  );
+  const bw = bestWorst(reg.map((x, j) => ({ index: x.index, p: curves[j]?.[mm] ?? 0 })));
+  $("bestCard").hidden = !bw;
+  $("worstCard").hidden = !bw || reg.length < 2;
+  if (bw) {
+    $("bestLbl").textContent =
+      reg.length < 2 ? `Cartela ${bw.best.index + 1}` : `Melhor (cartela ${bw.best.index + 1})`;
+    $("bestVal").textContent = pct(bw.best.p);
+    $("worstLbl").textContent = `Pior (cartela ${bw.worst.index + 1})`;
+    $("worstVal").textContent = pct(bw.worst.p);
+  }
+
   $("sub").textContent =
     `Próxima${mm > 1 ? "s" : ""} ${mm} bola${mm > 1 ? "s" : ""} · ` +
     `${totalMine} cartela${totalMine === 1 ? "" : "s"} sua${totalMine === 1 ? "" : "s"} ` +
@@ -492,25 +646,17 @@ function render(): void {
         ? "Cadastre uma cartela em “Cartelas” ou informe cartelas sem cadastro em “Ajustes”."
         : "";
 
-  const ranked = reg
-    .map((x, j) => {
-      const g = toGo(r.needed[j] ?? []);
-      return { x, count: g.count, missing: missingNumbers(x.own, g.cols) };
-    })
-    .sort((a, b) => a.count - b.count);
-  const winners = ranked.filter((c) => c.count === 0);
-  $("cardsInfo").innerHTML =
-    (winners.length > 0
-      ? `<b class="bingo">BINGO! Cartela${winners.length > 1 ? "s" : ""} ${winners.map((w) => w.x.index + 1).join(", ")}</b><br>`
-      : "") +
-    ranked
-      .filter((c) => c.count > 0)
-      .slice(0, 4)
-      .map(
-        (c) =>
-          `Cartela ${c.x.index + 1}: faltam ${c.count}${c.count <= 5 ? ` (${c.missing.join(", ")})` : ""}`,
-      )
-      .join("<br>");
+  const ranked = [...statuses]
+    .filter((s) => !s.status.dead)
+    .sort((a, b) => a.status.count - b.status.count);
+  $("cardsInfo").innerHTML = ranked
+    .filter((s) => s.status.count > 0)
+    .slice(0, 4)
+    .map(
+      (s) =>
+        `Cartela ${s.index + 1}: faltam ${s.status.count}${s.status.count <= 5 ? ` (${s.status.missing.join(", ")})` : ""}`,
+    )
+    .join("<br>");
 
   const rows: string[] = ["<tr><th>intervalo</th><th>você</th><th>outro</th><th>ninguém</th></tr>"];
   for (const k of [1, 3, 5, 10, 20]) {

@@ -1,4 +1,4 @@
-const CACHE = "bingo75-mx29dvc1";
+const CACHE = "bingo75-mx2agpn1";
 const FILES = [
   "./",
   "index.html",

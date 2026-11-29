@@ -11,11 +11,8 @@ export interface LiveResult {
   winWithin: number[];
   /** false se, com as bolas sorteadas, alguma cartela aleatória já teria ganhado */
   othersValid: boolean;
-  /** otherWithin[m] = P(pelo menos uma cartela dos outros ganhar nas próximas m bolas) */
   otherWithin: number[];
-  /** bothWithin[m] = P(você e algum outro ganharem nesse intervalo) */
   bothWithin: number[];
-  /** nobodyWithin[m] = P(ninguém ganhar nas próximas m bolas) */
   nobodyWithin: number[];
 }
 
@@ -31,11 +28,115 @@ const EMPTY: LiveResult = {
   nobodyWithin: [],
 };
 
+/** Bolas ainda não sorteadas por coluna. */
+export function undrawnPerColumn(drawn: readonly boolean[]): number[] {
+  return COLUMNS.map((_, c) => {
+    let d = 0;
+    for (let i = 0; i < COLUMN_SIZE; i += 1) {
+      if (drawn[c * COLUMN_SIZE + i] === true) {
+        d += 1;
+      }
+    }
+    return COLUMN_SIZE - d;
+  });
+}
+
+/** Números da cartela que ainda faltam sair, por coluna. */
+export function neededPerColumn(own: readonly boolean[], drawn: readonly boolean[]): number[] {
+  return COLUMNS.map((_, c) => {
+    let missing = 0;
+    for (let i = 0; i < COLUMN_SIZE; i += 1) {
+      const idx = c * COLUMN_SIZE + i;
+      if (own[idx] === true && drawn[idx] !== true) {
+        missing += 1;
+      }
+    }
+    return missing;
+  });
+}
+
+function polyMul(a: readonly number[], b: readonly number[]): number[] {
+  const out = new Array<number>(a.length + b.length - 1).fill(0);
+  for (let i = 0; i < a.length; i += 1) {
+    for (let j = 0; j < b.length; j += 1) {
+      out[i + j] = (out[i + j] ?? 0) + (a[i] ?? 0) * (b[j] ?? 0);
+    }
+  }
+  return out;
+}
+
+/**
+ * P(esta cartela ganhar nas próximas m bolas), para m = 0..restantes.
+ * Como cada coluna é independente dado o sorteio, a soma sobre as contagens vira
+ * um produto de polinômios (um por coluna).
+ * `mask[c] = true` marca a coluna c como já batida.
+ */
+export function cardWinCurve(
+  u: readonly number[],
+  need: readonly number[],
+  regime: VictoryRegime,
+  target: ColumnLetter,
+  mask: readonly boolean[] = [],
+): number[] {
+  const tIdx = COLUMNS.indexOf(target);
+  const remaining = u.reduce((a, b) => a + b, 0);
+  let poly: number[] = [1];
+  for (let c = 0; c < COLUMNS.length; c += 1) {
+    const uc = u[c] ?? 0;
+    const nc = need[c] ?? 0;
+    const denom = combinations(uc, nc);
+    const factor = Array.from({ length: uc + 1 }, (_, k) => {
+      const w = combinations(uc, k);
+      const p = denom === 0 ? 0 : combinations(k, nc) / denom;
+      if (regime === "full_card") {
+        return w * p;
+      }
+      if (regime === "specific_column") {
+        if (c !== tIdx) {
+          return w;
+        }
+        return mask[tIdx] === true ? 0 : w * p;
+      }
+      return mask[c] === true ? w : w * (1 - p);
+    });
+    poly = polyMul(poly, factor);
+  }
+  return Array.from({ length: remaining + 1 }, (_, m) => {
+    const t = (poly[m] ?? 0) / combinations(remaining, m);
+    const v = regime === "any_column_union" ? 1 - t : t;
+    return Math.max(0, Math.min(1, v));
+  });
+}
+
+/** Curva de vitória de cada cartela, individualmente (sem os outros jogadores). */
+export function cardCurves(
+  drawn: readonly boolean[],
+  cards: readonly (readonly boolean[])[],
+  masks: readonly (readonly boolean[])[],
+  regime: VictoryRegime,
+  target: ColumnLetter,
+): number[][] {
+  const u = undrawnPerColumn(drawn);
+  const cache = new Map<string, number[]>();
+  return cards.map((own, j) => {
+    const need = neededPerColumn(own, drawn);
+    const mask = masks[j] ?? [];
+    const key = `${need.join(",")}|${COLUMNS.map((_, c) => (mask[c] === true ? 1 : 0)).join("")}`;
+    let curve = cache.get(key);
+    if (!curve) {
+      curve = cardWinCurve(u, need, regime, target, mask);
+      cache.set(key, curve);
+    }
+    return curve;
+  });
+}
+
 /**
  * drawn[i]: a bola i + 1 já saiu.
- * cards[j][i]: o número i + 1 está na sua cartela cadastrada j (24 números por cartela).
+ * cards[j][i]: o número i + 1 está na sua cartela cadastrada j (24 números).
  * others: cartelas dos outros jogadores (aleatórias, desconhecidas).
  * mineUnknown: cartelas suas sem cadastro (tratadas como aleatórias).
+ * claimed[j][c]: a coluna c da cartela j já foi batida.
  */
 export function computeLive(
   drawn: readonly boolean[],
@@ -44,38 +145,24 @@ export function computeLive(
   target: ColumnLetter,
   others = 0,
   mineUnknown = 0,
+  claimed: readonly (readonly boolean[])[] = [],
 ): LiveResult {
-  const u: number[] = [];
-  let drawnCount = 0;
-  for (let c = 0; c < COLUMNS.length; c += 1) {
-    let d = 0;
-    for (let i = 0; i < COLUMN_SIZE; i += 1) {
-      if (drawn[c * COLUMN_SIZE + i] === true) {
-        d += 1;
-      }
-    }
-    drawnCount += d;
-    u.push(COLUMN_SIZE - d);
-  }
+  const u = undrawnPerColumn(drawn);
+  const drawnCount = TOTAL_BALLS - u.reduce((a, b) => a + b, 0);
 
   let error: string | null = null;
   const needs: number[][] = cards.map((card, j) =>
     COLUMNS.map((letter, c) => {
       let total = 0;
-      let missing = 0;
       for (let i = 0; i < COLUMN_SIZE; i += 1) {
-        const idx = c * COLUMN_SIZE + i;
-        if (card[idx] === true) {
+        if (card[c * COLUMN_SIZE + i] === true) {
           total += 1;
-          if (drawn[idx] !== true) {
-            missing += 1;
-          }
         }
       }
       if (total !== REQUIRED_PER_COLUMN[letter]) {
         error = `Cartela ${j + 1}: a coluna ${letter} deve ter ${REQUIRED_PER_COLUMN[letter]} números.`;
       }
-      return missing;
+      return neededPerColumn(card, drawn)[c] ?? 0;
     }),
   );
 
@@ -86,20 +173,21 @@ export function computeLive(
   const remaining = TOTAL_BALLS - drawnCount;
   const tIdx = COLUMNS.indexOf(target);
 
-  // Cartelas com as mesmas faltas são agrupadas.
-  const groupMap = new Map<string, { need: number[]; count: number }>();
-  for (const need of needs) {
-    const key = need.join(",");
+  // Cartelas com as mesmas faltas e as mesmas colunas batidas são agrupadas.
+  const groupMap = new Map<string, { need: number[]; mask: boolean[]; count: number }>();
+  needs.forEach((need, j) => {
+    const mask = COLUMNS.map((_, c) => claimed[j]?.[c] === true);
+    const key = `${need.join(",")}|${mask.map((x) => (x ? 1 : 0)).join("")}`;
     const g = groupMap.get(key);
     if (g) {
       g.count += 1;
     } else {
-      groupMap.set(key, { need, count: 1 });
+      groupMap.set(key, { need, mask, count: 1 });
     }
-  }
-  // P[c][k] = P(coluna c completa | k das u[c] bolas restantes da coluna já saíram)
-  const groups = [...groupMap.values()].map(({ need, count }) => ({
+  });
+  const groups = [...groupMap.values()].map(({ need, mask, count }) => ({
     count,
+    mask,
     P: COLUMNS.map((_, c) => {
       const uc = u[c] ?? 0;
       const nc = need[c] ?? 0;
@@ -121,16 +209,18 @@ export function computeLive(
     return Array.from({ length: uc + 1 }, (_, k) => combinations(uc, k));
   });
 
-  const combine = (v: readonly number[]): number => {
+  const combine = (v: readonly number[], mask: readonly boolean[] = []): number => {
     if (regime === "full_card") {
       return (v[0] ?? 0) * (v[1] ?? 0) * (v[2] ?? 0) * (v[3] ?? 0) * (v[4] ?? 0);
     }
     if (regime === "specific_column") {
-      return v[tIdx] ?? 0;
+      return mask[tIdx] === true ? 0 : (v[tIdx] ?? 0);
     }
     let none = 1;
-    for (const p of v) {
-      none *= 1 - p;
+    for (let c = 0; c < v.length; c += 1) {
+      if (mask[c] !== true) {
+        none *= 1 - (v[c] ?? 0);
+      }
     }
     return 1 - none;
   };
@@ -149,7 +239,6 @@ export function computeLive(
   const qk = [0, 0, 0, 0, 0];
   const [u0, u1, u2, u3, u4] = u as [number, number, number, number, number];
 
-  // Cada tupla (k0..k4) pertence a um único m = soma; um laço só cobre todos os m.
   for (let k0 = 0; k0 <= u0; k0 += 1) {
     for (let k1 = 0; k1 <= u1; k1 += 1) {
       for (let k2 = 0; k2 <= u2; k2 += 1) {
@@ -168,16 +257,14 @@ export function computeLive(
               (W[3]?.[k3] ?? 0) *
               (W[4]?.[k4] ?? 0);
 
-            // P(nenhuma cartela sua cadastrada ganhou | contagens)
             let noneMine = 1;
             for (const g of groups) {
               for (let c = 0; c < 5; c += 1) {
                 pk[c] = g.P[c]?.[ks[c] ?? 0] ?? 0;
               }
-              noneMine *= (1 - combine(pk)) ** g.count;
+              noneMine *= (1 - combine(pk, g.mask)) ** g.count;
             }
 
-            // P(uma cartela aleatória não ganhou | não tinha ganhado antes)
             let noRandom = 1;
             if (withUnknown || withOthers) {
               for (let c = 0; c < 5; c += 1) {
