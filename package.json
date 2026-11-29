@@ -14,5 +14,12 @@
 	"dependencies": {
 		"effect": "^4.1.7",
 		"zod": "^4.6.7"
-	}
+	},
+	"scripts": {
+  "start": "bun run src/io/run.ts",
+  "test": "bun test",
+  "typecheck": "tsc --noEmit",
+  "lint": "biome check .",
+  "web": "bun build src/web/app.ts --outfile src/web/app.js --target browser"
+}
 }

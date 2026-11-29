@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bingo 75: chance de vitória ao vivo</title>
+<style>
+:root { color-scheme: light dark; --hit: #16a34a; --miss: #6b7280; --line: #9ca3af55; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font-family: system-ui, sans-serif; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+h1 { font-size: 1rem; margin: 0; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+select, button, input { font: inherit; padding: 3px 8px; }
+input[type="number"] { width: 4.5em; }
+label { font-size: .85rem; }
+
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.left { display: flex; flex-direction: column; min-height: 0; }
+.right { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+
+.board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.col { display: grid; grid-template-rows: auto repeat(15, 1fr); gap: 3px; min-height: 0; }
+.h { text-align: center; font-weight: 700; }
+.ball { padding: 0; min-height: 0; font-size: clamp(.65rem, 2vh, .95rem); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; background: transparent; color: inherit; }
+.ball[data-state="hit"] { background: var(--hit); color: #fff; border-color: var(--hit); }
+.ball[data-state="miss"] { background: var(--miss); color: #fff; border-color: var(--miss); text-decoration: line-through; }
+.ball[data-other="1"] { outline: 2px solid #f59e0b; outline-offset: -2px; }
+.hint { font-size: .75rem; opacity: .7; margin: 4px 0 0; }
+
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.card { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.lbl { font-size: .75rem; opacity: .8; }
+.big { font-size: clamp(1.4rem, 5vh, 2.4rem); font-weight: 700; line-height: 1.1; }
+#bigMe { color: #2563eb; }
+#bigOther { color: #dc2626; }
+#sub, #needed, #status, #both, #note { opacity: .85; font-size: .8rem; }
+#err { color: #dc2626; font-size: .8rem; }
+#note { color: #b45309; opacity: 1; }
+table { border-collapse: collapse; width: 100%; font-size: .8rem; }
+td, th { padding: 1px 8px 1px 0; text-align: left; font-weight: normal; }
+th { opacity: .7; }
+svg { width: 100%; flex: 1; min-height: 0; }
+
+/* Celular: resultado compacto no topo, bolas embaixo */
+@media (max-width: 700px) {
+  html, body { height: auto; }
+  .layout { display: flex; flex-direction: column; }
+  .right { position: sticky; top: 0; z-index: 5; background: Canvas; padding-bottom: 6px; border-bottom: 1px solid var(--line); order: -1; }
+  .board { height: 62vh; flex: none; }
+  table, svg, #both, #needed, .hint { display: none; }
+}
+</style>
+</head>
+<body>
+<h1>Bingo 75: chance de vitória ao vivo</h1>
+<div class="controls">
+  <select id="regime">
+    <option value="full_card">Cartela cheia</option>
+    <option value="specific_column">Coluna específica</option>
+    <option value="any_column_union">Qualquer coluna</option>
+  </select>
+  <select id="target" hidden>
+    <option>B</option><option>I</option><option>N</option><option>G</option><option>O</option>
+  </select>
+  <label>Minhas marcadas <input id="cards" type="number" min="1" max="30" value="1"></label>
+  <select id="active" hidden></select>
+  <label>Outras minhas (não marcadas) <input id="unknown" type="number" min="0" max="10000" value="0"></label>
+  <label>Cartelas dos outros <input id="others" type="number" min="0" max="1000" value="10"></label>
+  <label>Próximas <input id="horizon" type="number" min="1" max="75" value="1"> bolas</label>
+  <button id="reset">Zerar</button>
+</div>
+<div class="layout">
+  <div class="left">
+    <div id="board" class="board"></div>
+    <p class="hint">1 clique = saiu e está na sua cartela (verde) · 2 = saiu e não está (cinza) · 3 = desmarca</p>
+  </div>
+  <div class="right">
+    <div id="status"></div>
+    <div class="pair">
+      <div class="card"><div class="lbl">Você ganha</div><div class="big" id="bigMe">–</div></div>
+      <div class="card"><div class="lbl">Outro ganha</div><div class="big" id="bigOther">–</div></div>
+    </div>
+    <div class="card"><div class="lbl">Ninguém ganha</div><div class="big" id="bigNobody">–</div></div>
+    <div id="sub"></div>
+    <div id="both"></div>
+    <div id="needed"></div>
+    <div id="note"></div>
+    <div id="err"></div>
+    <table id="table"></table>
+    <svg id="curve" viewBox="0 0 640 170" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+</div>
+<script src="app.js" defer></script>
+</body>
+</html>

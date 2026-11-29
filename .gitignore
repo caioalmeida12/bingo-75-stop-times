@@ -6,14 +6,20 @@ out
 dist
 *.tgz
 
+# arquivo gerado pelo `bun run web`
+src/web/app.js
+
+# Lean / Lake (pesa vários GB)
+lean/.lake/
+
 # code coverage
 coverage
 *.lcov
 
 # logs
 logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+*.log
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # dotenv environment variable files
 .env
