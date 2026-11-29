@@ -2,19 +2,35 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Bingo 75">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Bingo 75: chance de vitória ao vivo</title>
 <style>
 :root { color-scheme: light dark; --hit: #16a34a; --miss: #6b7280; --line: #9ca3af55; }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; margin: 0; }
-body { font-family: system-ui, sans-serif; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-h1 { font-size: 1rem; margin: 0; }
-.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-select, button, input { font: inherit; padding: 3px 8px; }
-input[type="number"] { width: 4.5em; }
-label { font-size: .85rem; }
+body {
+  height: 100dvh; display: flex; flex-direction: column; gap: 6px; overflow: hidden;
+  font-family: system-ui, sans-serif; overscroll-behavior: none; user-select: none; -webkit-user-select: none;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+           max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+}
 [hidden] { display: none !important; }
+h1 { font-size: 1rem; margin: 0; }
+select, button, input { font: inherit; font-size: 16px; padding: 6px 10px; touch-action: manipulation; }
+button { cursor: pointer; }
+input { user-select: text; -webkit-user-select: text; }
+input[type="number"] { width: 5em; }
+label { font-size: .85rem; display: inline-flex; align-items: center; gap: 4px; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.top .btns { display: flex; gap: 6px; }
 
 .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .left { display: flex; flex-direction: column; min-height: 0; }
@@ -23,17 +39,19 @@ label { font-size: .85rem; }
 .board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .col { display: grid; grid-template-rows: auto repeat(15, 1fr); gap: 3px; min-height: 0; }
 .h { text-align: center; font-weight: 700; }
-.ball { padding: 0; min-height: 0; font-size: clamp(.65rem, 2vh, .95rem); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; background: transparent; color: inherit; }
+.ball { padding: 0; min-height: 0; font-size: clamp(.7rem, 2.2vh, 1rem); border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+.ball:active { transform: scale(.94); }
 .ball[data-state="hit"] { background: var(--hit); color: #fff; border-color: var(--hit); }
 .ball[data-state="miss"] { background: var(--miss); color: #fff; border-color: var(--miss); text-decoration: line-through; }
 .ball[data-other="1"] { outline: 2px solid #f59e0b; outline-offset: -2px; }
 .ball[data-mine="1"] { outline: 2px solid #2563eb; outline-offset: -2px; font-weight: 700; }
 .hint { font-size: .75rem; opacity: .7; margin: 4px 0 0; }
 
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.card { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
-.lbl { font-size: .75rem; opacity: .8; }
-.big { font-size: clamp(1.4rem, 5vh, 2.4rem); font-weight: 700; line-height: 1.1; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.card { padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.lbl { font-size: .72rem; opacity: .8; }
+.big { font-size: clamp(1.3rem, 4.5vh, 2.2rem); font-weight: 700; line-height: 1.1; }
 #bigMe { color: #2563eb; }
 #bigOther { color: #dc2626; }
 #sub, #status, #both, #note, #cardsInfo { opacity: .85; font-size: .8rem; }
@@ -45,56 +63,56 @@ td, th { padding: 1px 8px 1px 0; text-align: left; font-weight: normal; }
 th { opacity: .7; }
 svg { width: 100%; flex: 1; min-height: 0; }
 
+.bar { display: flex; gap: 6px; align-items: center; }
+.bar input { flex: 1; min-width: 0; text-align: center; }
+.bar button { padding: 8px 12px; }
+
 .modal { position: fixed; inset: 0; background: #0008; display: flex; align-items: center; justify-content: center; z-index: 20; }
-.dialog { background: Canvas; color: CanvasText; padding: 14px; border-radius: 10px; width: min(360px, 94vw); display: flex; flex-direction: column; gap: 8px; }
+.dialog { background: Canvas; color: CanvasText; padding: 14px; border-radius: 12px; width: min(380px, 94vw); max-height: 90dvh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.dialog label { justify-content: space-between; }
 .editgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
-.editgrid input { width: 100%; text-align: center; padding: 6px 0; }
+.editgrid input { width: 100%; text-align: center; padding: 8px 0; }
 .editgrid input[data-bad="1"] { outline: 2px solid #dc2626; }
 .eh { text-align: center; font-weight: 700; }
 .free { display: flex; align-items: center; justify-content: center; opacity: .6; font-size: .8rem; border: 1px dashed var(--line); border-radius: 4px; }
-#editStatus { font-size: .8rem; opacity: .85; }
+#editStatus, .small { font-size: .8rem; opacity: .85; }
 
 @media (max-width: 700px) {
-  html, body { height: auto; }
-  .layout { display: flex; flex-direction: column; }
-  .right { position: sticky; top: 0; z-index: 5; background: Canvas; padding-bottom: 6px; border-bottom: 1px solid var(--line); order: -1; }
-  .board { height: 62vh; flex: none; }
-  table, svg, #both, .hint { display: none; }
+  .layout { display: flex; flex-direction: column; gap: 6px; }
+  .right { order: -1; flex: none; overflow: visible; }
+  .left { flex: 1; min-height: 0; }
+  h1 { font-size: .9rem; }
+  .big { font-size: 1.5rem; }
+  #sub, #both, .hint, table, svg { display: none; }
+  #cardsInfo { max-height: 3.4em; overflow: hidden; }
+  .ball { font-size: clamp(.7rem, 2.1vh, .95rem); }
 }
 </style>
 </head>
 <body>
-<h1>Bingo 75: chance de vitória ao vivo</h1>
-<div class="controls">
-  <button id="openCards">Minhas cartelas</button>
-  <select id="focus" hidden></select>
-  <select id="regime">
-    <option value="full_card">Cartela cheia</option>
-    <option value="specific_column">Coluna específica</option>
-    <option value="any_column_union">Qualquer coluna</option>
-  </select>
-  <select id="target" hidden>
-    <option>B</option><option>I</option><option>N</option><option>G</option><option>O</option>
-  </select>
-  <label>Outras minhas (sem cadastro) <input id="unknown" type="number" min="0" max="10000" value="0"></label>
-  <label>Cartelas dos outros <input id="others" type="number" min="0" max="1000" value="10"></label>
-  <label>Próximas <input id="horizon" type="number" min="1" max="75" value="1"> bolas</label>
-  <label>Bola <input id="quick" type="text" inputmode="numeric" maxlength="2" style="width:3.5em" placeholder="nº + Enter"></label>
-  <button id="undo">Desfazer</button>
-  <button id="reset">Zerar</button>
-</div>
-<div class="layout">
-  <div class="left">
-    <div id="board" class="board"></div>
-    <p class="hint">Clique na bola que saiu (ou digite o número + Enter). Verde = na cartela em foco · cinza com laranja = só em outra cartela sua · cinza riscado = em nenhuma · contorno azul = falta sair.</p>
+<header class="top">
+  <h1>Bingo 75: chance ao vivo</h1>
+  <div class="btns">
+    <button id="openCards">Cartelas</button>
+    <button id="openSettings">Ajustes</button>
   </div>
-  <div class="right">
-    <div id="status"></div>
-    <div class="pair">
-      <div class="card"><div class="lbl">Você ganha</div><div class="big" id="bigMe">–</div></div>
-      <div class="card"><div class="lbl">Outro ganha</div><div class="big" id="bigOther">–</div></div>
+</header>
+
+<main class="layout">
+  <section class="left">
+    <div id="board" class="board"></div>
+    <p class="hint">Toque na bola que saiu. Verde = na cartela em foco · cinza com laranja = só em outra cartela sua · cinza riscado = em nenhuma · contorno azul = falta sair.</p>
+  </section>
+  <section class="right">
+    <div class="row">
+      <span id="status"></span>
+      <label>Próximas <input id="horizon" type="number" inputmode="numeric" min="1" max="75" value="1"> bolas</label>
     </div>
-    <div class="card"><div class="lbl">Ninguém ganha</div><div class="big" id="bigNobody">–</div></div>
+    <div class="three">
+      <div class="card"><div class="lbl">Você</div><div class="big" id="bigMe">–</div></div>
+      <div class="card"><div class="lbl">Outro</div><div class="big" id="bigOther">–</div></div>
+      <div class="card"><div class="lbl">Ninguém</div><div class="big" id="bigNobody">–</div></div>
+    </div>
     <div id="cardsInfo"></div>
     <div id="sub"></div>
     <div id="both"></div>
@@ -102,14 +120,45 @@ svg { width: 100%; flex: 1; min-height: 0; }
     <div id="err"></div>
     <table id="table"></table>
     <svg id="curve" viewBox="0 0 640 170" preserveAspectRatio="xMidYMid meet"></svg>
+  </section>
+</main>
+
+<footer class="bar">
+  <input id="quick" type="text" inputmode="numeric" enterkeyhint="done" maxlength="2" placeholder="nº da bola">
+  <button id="quickGo">OK</button>
+  <button id="undo">Desfazer</button>
+  <button id="reset">Zerar</button>
+</footer>
+
+<div id="settingsModal" class="modal" hidden>
+  <div class="dialog">
+    <label>Regra
+      <select id="regime">
+        <option value="full_card">Cartela cheia</option>
+        <option value="specific_column">Coluna específica</option>
+        <option value="any_column_union">Qualquer coluna</option>
+      </select>
+    </label>
+    <label id="targetRow" hidden>Coluna
+      <select id="target">
+        <option>B</option><option>I</option><option>N</option><option>G</option><option>O</option>
+      </select>
+    </label>
+    <label>Cartela em foco <select id="focus"></select></label>
+    <label>Cartelas dos outros <input id="others" type="number" inputmode="numeric" min="0" max="1000" value="10"></label>
+    <label>Minhas sem cadastro <input id="unknown" type="number" inputmode="numeric" min="0" max="10000" value="0"></label>
+    <button id="installBtn" hidden>Instalar app</button>
+    <div class="small">iPhone: use Compartilhar → Adicionar à Tela de Início.</div>
+    <div class="small" id="offline">Verificando modo offline…</div>
+    <button id="closeSettings">Fechar</button>
   </div>
 </div>
 
 <div id="modal" class="modal" hidden>
   <div class="dialog">
-    <div class="controls">
+    <div class="row">
       <select id="cardSel"></select>
-      <button id="addCard">+ Nova cartela</button>
+      <button id="addCard">+ Nova</button>
       <button id="removeCard">Remover</button>
     </div>
     <div id="editGrid" class="editgrid"></div>

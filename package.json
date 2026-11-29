@@ -20,6 +20,7 @@
   "test": "bun test",
   "typecheck": "tsc --noEmit",
   "lint": "biome check .",
-  "web": "bun build src/web/app.ts --outfile src/web/app.js --target browser"
+  "web": "bun run scripts/build-site.ts",
+"serve": "bun run scripts/serve.ts"
 }
 }

@@ -24,10 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - run: |
-          mkdir site
-          bun build src/web/app.ts --outfile site/app.js --target browser
-          cp src/web/index.html site/index.html
+      - run: bun run scripts/build-site.ts
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

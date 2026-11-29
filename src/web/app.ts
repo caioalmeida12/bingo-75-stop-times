@@ -3,7 +3,9 @@ import { computeLive } from "../core/live";
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 
 const LETTERS = ["B", "I", "N", "G", "O"] as const;
+const REGIMES: readonly VictoryRegime[] = ["full_card", "specific_column", "any_column_union"];
 const STORE = "bingo75:cards:v1";
+const STATE = "bingo75:state:v1";
 
 const drawn: boolean[] = new Array<boolean>(75).fill(false);
 let order: number[] = [];
@@ -21,6 +23,8 @@ const readInt = (id: string, min: number, max: number, fallback: number): number
   return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
 };
 
+/* ---------- armazenamento ---------- */
+
 const isGrid = (g: unknown): g is CardGrid =>
   Array.isArray(g) &&
   g.length === 5 &&
@@ -28,7 +32,7 @@ const isGrid = (g: unknown): g is CardGrid =>
     (col) => Array.isArray(col) && col.length === 5 && col.every((x) => typeof x === "string"),
   );
 
-function load(): void {
+function loadCards(): void {
   try {
     const raw = localStorage.getItem(STORE);
     if (raw) {
@@ -42,12 +46,68 @@ function load(): void {
   }
 }
 
-function save(): void {
+function saveCards(): void {
   try {
     localStorage.setItem(STORE, JSON.stringify(grids));
   } catch {
     // sem armazenamento: as cartelas valem só até recarregar
   }
+}
+
+function saveState(): void {
+  try {
+    localStorage.setItem(
+      STATE,
+      JSON.stringify({
+        order,
+        regime,
+        target,
+        focus,
+        unknown: readInt("unknown", 0, 10000, 0),
+        others: readInt("others", 0, 1000, 10),
+        horizon: readInt("horizon", 1, 75, 1),
+      }),
+    );
+  } catch {
+    // sem armazenamento: o estado vale só até recarregar
+  }
+}
+
+function loadState(): void {
+  try {
+    const raw = localStorage.getItem(STATE);
+    if (!raw) {
+      return;
+    }
+    const s = JSON.parse(raw) as Record<string, unknown>;
+    if (Array.isArray(s.order)) {
+      for (const x of s.order) {
+        if (typeof x === "number" && Number.isInteger(x) && x >= 0 && x < 75 && !drawn[x]) {
+          drawn[x] = true;
+          order.push(x);
+        }
+      }
+    }
+    if (typeof s.regime === "string" && REGIMES.includes(s.regime as VictoryRegime)) {
+      regime = s.regime as VictoryRegime;
+    }
+    if (typeof s.target === "string" && (LETTERS as readonly string[]).includes(s.target)) {
+      target = s.target as ColumnLetter;
+    }
+    if (typeof s.focus === "number") {
+      focus = s.focus;
+    }
+    for (const key of ["unknown", "others", "horizon"] as const) {
+      if (typeof s[key] === "number") {
+        $<HTMLInputElement>(key).value = String(s[key]);
+      }
+    }
+  } catch {
+    // estado corrompido: começa do zero
+  }
+  $<HTMLSelectElement>("regime").value = regime;
+  $<HTMLSelectElement>("target").value = target;
+  $("targetRow").hidden = regime !== "specific_column";
 }
 
 interface Reg {
@@ -97,20 +157,26 @@ function toggleBall(idx: number): void {
     drawn[idx] = true;
     order.push(idx);
   }
+  navigator.vibrate?.(8);
   render();
 }
 
-$<HTMLInputElement>("quick").onkeydown = (e) => {
-  if (e.key !== "Enter") {
-    return;
-  }
-  const input = e.target as HTMLInputElement;
+function submitQuick(): void {
+  const input = $<HTMLInputElement>("quick");
   const n = Number.parseInt(input.value, 10);
   input.value = "";
   if (Number.isInteger(n) && n >= 1 && n <= 75) {
     toggleBall(n - 1);
   }
+  input.focus();
+}
+
+$<HTMLInputElement>("quick").onkeydown = (e) => {
+  if (e.key === "Enter") {
+    submitQuick();
+  }
 };
+$("quickGo").onclick = submitQuick;
 
 $("undo").onclick = () => {
   const last = order.pop();
@@ -121,16 +187,19 @@ $("undo").onclick = () => {
 };
 
 $("reset").onclick = () => {
+  if (order.length > 0 && !confirm("Zerar as bolas sorteadas?")) {
+    return;
+  }
   drawn.fill(false);
   order = [];
   render();
 };
 
-/* ---------- controles ---------- */
+/* ---------- ajustes ---------- */
 
 $<HTMLSelectElement>("regime").onchange = (e) => {
   regime = (e.target as HTMLSelectElement).value as VictoryRegime;
-  $("target").hidden = regime !== "specific_column";
+  $("targetRow").hidden = regime !== "specific_column";
   render();
 };
 $<HTMLSelectElement>("target").onchange = (e) => {
@@ -144,6 +213,12 @@ $<HTMLSelectElement>("focus").onchange = (e) => {
 $("unknown").oninput = render;
 $("others").oninput = render;
 $("horizon").oninput = render;
+$("openSettings").onclick = () => {
+  $("settingsModal").hidden = false;
+};
+$("closeSettings").onclick = () => {
+  $("settingsModal").hidden = true;
+};
 
 /* ---------- editor de cartelas ---------- */
 
@@ -179,7 +254,7 @@ function renderEditor(): void {
   const g = grids[editing];
   $("removeCard").hidden = !g;
   if (!g) {
-    area.textContent = "Nenhuma cartela. Clique em “+ Nova cartela”.";
+    area.textContent = "Nenhuma cartela. Toque em “+ Nova”.";
     $("editStatus").textContent = "";
     return;
   }
@@ -213,7 +288,7 @@ function renderEditor(): void {
         if (col) {
           col[r] = inp.value;
         }
-        save();
+        saveCards();
         updateEditorStatus();
         render();
       };
@@ -239,13 +314,13 @@ $<HTMLSelectElement>("cardSel").onchange = (e) => {
 $("addCard").onclick = () => {
   grids.push(emptyCard());
   editing = grids.length - 1;
-  save();
+  saveCards();
   renderEditor();
   render();
 };
 $("removeCard").onclick = () => {
   grids.splice(editing, 1);
-  save();
+  saveCards();
   renderEditor();
   render();
 };
@@ -342,18 +417,19 @@ function syncFocus(reg: readonly Reg[]): Reg | undefined {
     focus = found.index;
     sel.value = String(focus);
   }
-  sel.hidden = reg.length <= 1;
+  sel.disabled = reg.length <= 1;
   return found;
 }
 
 function render(): void {
+  saveState();
   const reg = registered();
   const focusReg = syncFocus(reg);
   const unknown = readInt("unknown", 0, 10000, 0);
   const others = readInt("others", 0, 1000, 10);
   const totalMine = reg.length + unknown;
   $("openCards").textContent =
-    `Minhas cartelas (${reg.length}${grids.length > reg.length ? ` de ${grids.length}` : ""})`;
+    `Cartelas (${reg.length}${grids.length > reg.length ? `/${grids.length}` : ""})`;
 
   buttons.forEach((b, i) => {
     const isDrawn = drawn[i] === true;
@@ -413,10 +489,9 @@ function render(): void {
     (others > 0 || unknown > 0) && !r.othersValid
       ? "Com essas bolas, alguma cartela sem cadastro já teria ganhado. Não há cálculo para elas."
       : totalMine === 0
-        ? "Cadastre uma cartela em “Minhas cartelas” ou informe cartelas sem cadastro."
+        ? "Cadastre uma cartela em “Cartelas” ou informe cartelas sem cadastro em “Ajustes”."
         : "";
 
-  // cartelas mais perto de ganhar
   const ranked = reg
     .map((x, j) => {
       const g = toGo(r.needed[j] ?? []);
@@ -437,9 +512,7 @@ function render(): void {
       )
       .join("<br>");
 
-  const rows: string[] = [
-    "<tr><th>intervalo</th><th>você</th><th>outro</th><th>ninguém</th></tr>",
-  ];
+  const rows: string[] = ["<tr><th>intervalo</th><th>você</th><th>outro</th><th>ninguém</th></tr>"];
   for (const k of [1, 3, 5, 10, 20]) {
     if (k <= last) {
       rows.push(
@@ -453,5 +526,64 @@ function render(): void {
   $("curve").innerHTML = drawCurves(me, other, nobody, showOthers);
 }
 
-load();
+/* ---------- PWA: instalação, offline, tela ligada ---------- */
+
+interface InstallEvent extends Event {
+  prompt(): Promise<void>;
+}
+let deferredInstall: InstallEvent | null = null;
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstall = e as InstallEvent;
+  $("installBtn").hidden = false;
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstall = null;
+  $("installBtn").hidden = true;
+});
+$("installBtn").onclick = async () => {
+  if (deferredInstall) {
+    await deferredInstall.prompt();
+    deferredInstall = null;
+    $("installBtn").hidden = true;
+  }
+};
+
+function setupOffline(): void {
+  const el = $("offline");
+  if (!("serviceWorker" in navigator)) {
+    el.textContent = "Este navegador não suporta uso offline.";
+    return;
+  }
+  navigator.serviceWorker
+    .register("sw.js")
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => {
+      el.textContent = "Pronto para uso offline.";
+    })
+    .catch(() => {
+      el.textContent = "Não foi possível ativar o modo offline.";
+    });
+}
+
+type WakeNavigator = Navigator & { wakeLock?: { request(type: "screen"): Promise<unknown> } };
+
+async function keepAwake(): Promise<void> {
+  try {
+    await (navigator as WakeNavigator).wakeLock?.request("screen");
+  } catch {
+    // sem suporte ou negado: a tela apaga normalmente
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    void keepAwake();
+  }
+});
+
+loadCards();
+loadState();
 render();
+setupOffline();
+void keepAwake();
