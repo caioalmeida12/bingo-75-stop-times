@@ -10,6 +10,7 @@ import {
   pendingWinners,
 } from "../core/status";
 import type { ColumnLetter, VictoryRegime } from "../io/config";
+import { openScanner, setupScanner } from "./scan";
 
 const LETTERS = ["B", "I", "N", "G", "O"] as const;
 const REGIMES: readonly VictoryRegime[] = ["full_card", "specific_column", "any_column_union"];
@@ -30,6 +31,7 @@ let target: ColumnLetter = "B";
 let focusSig = "";
 let view: "balls" | "cards" = "balls";
 let lastWinSig = "";
+const lowCells = new WeakMap<CardGrid, boolean[][]>();
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pct = (x: number): string => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
@@ -355,11 +357,17 @@ function renderEditor(): void {
       inp.maxLength = 2;
       inp.placeholder = `${c * 15 + 1}-${c * 15 + 15}`;
       inp.value = g[c]?.[r] ?? "";
+      inp.dataset.low = lowCells.get(g)?.[c]?.[r] ? "1" : "0";
       inp.oninput = () => {
         const col = g[c];
         if (col) {
           col[r] = inp.value;
         }
+        const lw = lowCells.get(g)?.[c];
+        if (lw) {
+          lw[r] = false;
+        }
+        inp.dataset.low = "0";
         saveCards();
         updateEditorStatus();
         render();
@@ -399,6 +407,18 @@ $("removeCard").onclick = () => {
   renderEditor();
   render();
 };
+
+setupScanner((grid, low) => {
+  grids.push(grid);
+  claimed.push(noClaims());
+  lowCells.set(grid, low);
+  editing = grids.length - 1;
+  saveCards();
+  $("modal").hidden = false;
+  renderEditor();
+  render();
+});
+$("scanCard").onclick = openScanner;
 
 /* ---------- resultado ---------- */
 

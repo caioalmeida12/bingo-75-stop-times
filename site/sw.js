@@ -1,4 +1,5 @@
-const CACHE = "bingo75-mx2agpn1";
+const CACHE = "bingo75-mx2atrwb";
+const OCR_CACHE = "ocr-v1";
 const FILES = [
   "./",
   "index.html",
@@ -7,6 +8,8 @@ const FILES = [
   "icon-192.png",
   "icon-512.png",
   "apple-touch-icon.png",
+  "ocr/tesseract.min.js",
+  "ocr/worker.min.js",
 ];
 
 self.addEventListener("install", (event) => {
@@ -32,16 +35,26 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") {
+  const req = event.request;
+  if (req.method !== "GET") {
     return;
   }
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then(
-      (hit) =>
-        hit ||
-        fetch(event.request).catch(() =>
-          event.request.mode === "navigate" ? caches.match("index.html") : Response.error(),
-        ),
-    ),
+    caches.match(req, { ignoreSearch: true }).then((hit) => {
+      if (hit) {
+        return hit;
+      }
+      return fetch(req)
+        .then((res) => {
+          if (res.ok && new URL(req.url).pathname.includes("/ocr/")) {
+            const copy = res.clone();
+            caches.open(OCR_CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() =>
+          req.mode === "navigate" ? caches.match("index.html") : Response.error(),
+        );
+    }),
   );
 });

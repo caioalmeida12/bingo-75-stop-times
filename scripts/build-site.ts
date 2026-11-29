@@ -1,4 +1,5 @@
-import { mkdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 
 const OUT = "site";
@@ -96,6 +97,26 @@ if (!built.success) {
 }
 
 await Bun.write(`${OUT}/index.html`, Bun.file("src/web/index.html"));
+
+// Leitor OCR (tudo servido do próprio site, para funcionar offline)
+await mkdir(`${OUT}/ocr/core`, { recursive: true });
+await mkdir(`${OUT}/ocr/lang`, { recursive: true });
+await cp("node_modules/tesseract.js/dist/tesseract.min.js", `${OUT}/ocr/tesseract.min.js`);
+await cp("node_modules/tesseract.js/dist/worker.min.js", `${OUT}/ocr/worker.min.js`);
+for (const f of await readdir("node_modules/tesseract.js-core")) {
+  if (/^tesseract-core.*\.(js|wasm)$/.test(f)) {
+    await cp(`node_modules/tesseract.js-core/${f}`, `${OUT}/ocr/core/${f}`);
+  }
+}
+const langDir = ["4.0.0_fast", "4.0.0"]
+  .map((d) => `node_modules/@tesseract.js-data/eng/${d}`)
+  .find((d) => existsSync(`${d}/eng.traineddata.gz`));
+if (!langDir) {
+  console.error("Dados de idioma do OCR não encontrados em @tesseract.js-data/eng");
+  process.exit(1);
+}
+await cp(`${langDir}/eng.traineddata.gz`, `${OUT}/ocr/lang/eng.traineddata.gz`);
+
 await Bun.write(`${OUT}/icon-192.png`, png(192));
 await Bun.write(`${OUT}/icon-512.png`, png(512));
 await Bun.write(`${OUT}/apple-touch-icon.png`, png(180));
@@ -125,6 +146,7 @@ await Bun.write(
 );
 
 const sw = `const CACHE = "bingo75-${VERSION}";
+const OCR_CACHE = "ocr-v1";
 const FILES = [
   "./",
   "index.html",
@@ -133,6 +155,8 @@ const FILES = [
   "icon-192.png",
   "icon-512.png",
   "apple-touch-icon.png",
+  "ocr/tesseract.min.js",
+  "ocr/worker.min.js",
 ];
 
 self.addEventListener("install", (event) => {
@@ -158,17 +182,27 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") {
+  const req = event.request;
+  if (req.method !== "GET") {
     return;
   }
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then(
-      (hit) =>
-        hit ||
-        fetch(event.request).catch(() =>
-          event.request.mode === "navigate" ? caches.match("index.html") : Response.error(),
-        ),
-    ),
+    caches.match(req, { ignoreSearch: true }).then((hit) => {
+      if (hit) {
+        return hit;
+      }
+      return fetch(req)
+        .then((res) => {
+          if (res.ok && new URL(req.url).pathname.includes("/ocr/")) {
+            const copy = res.clone();
+            caches.open(OCR_CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() =>
+          req.mode === "navigate" ? caches.match("index.html") : Response.error(),
+        );
+    }),
   );
 });
 `;

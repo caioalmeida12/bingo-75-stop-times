@@ -5,8 +5,11 @@
 	"private": true,
 	"devDependencies": {
 		"@biomejs/biome": "1.9.4",
+		"@tesseract.js-data/eng": "1.0.0",
 		"@types/bun": "^1.4.5",
-		"@types/node": "^26.6.11"
+		"@types/node": "^26.6.11",
+		"tesseract.js": "5.1.1",
+		"tesseract.js-core": "5.1.1"
 	},
 	"peerDependencies": {
 		"typescript": "^7.0.2"
@@ -16,11 +19,11 @@
 		"zod": "^4.6.7"
 	},
 	"scripts": {
-  "start": "bun run src/io/run.ts",
-  "test": "bun test",
-  "typecheck": "tsc --noEmit",
-  "lint": "biome check .",
-  "web": "bun run scripts/build-site.ts",
-"serve": "bun run scripts/serve.ts"
-}
+		"start": "bun run src/io/run.ts",
+		"test": "bun test",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"web": "bun run scripts/build-site.ts",
+		"serve": "bun run scripts/serve.ts"
+	}
 }

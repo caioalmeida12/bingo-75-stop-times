@@ -117,6 +117,10 @@ svg { width: 100%; flex: 1; min-height: 0; }
 .free { display: flex; align-items: center; justify-content: center; opacity: .6; font-size: .8rem; border: 1px dashed var(--line); border-radius: 4px; }
 #editStatus, .small { font-size: .8rem; opacity: .85; }
 
+.btn { border: 1px solid ButtonBorder; border-radius: 4px; padding: 6px 10px; cursor: pointer; background: ButtonFace; color: ButtonText; font-size: 16px; }
+#scanCanvas { width: 100%; height: auto; touch-action: none; border-radius: 8px; }
+.editgrid input[data-low="1"] { background: #fde68a; color: #000; }
+
 @media (max-width: 700px) {
   .layout { display: flex; flex-direction: column; gap: 6px; }
   .right { order: -1; flex: none; overflow: visible; }
@@ -221,9 +225,26 @@ svg { width: 100%; flex: 1; min-height: 0; }
       <button id="addCard">+ Nova</button>
       <button id="removeCard">Remover</button>
     </div>
+    <button id="scanCard">📷 Ler com a câmera</button>
     <div id="editGrid" class="editgrid"></div>
     <div id="editStatus"></div>
     <button id="closeCards">Fechar</button>
+  </div>
+</div>
+
+<div id="scanModal" class="modal" hidden>
+  <div class="dialog">
+    <div class="small">Fotografe a cartela de frente, com boa luz e sem reflexo. Depois ajuste a moldura amarela só sobre os 25 quadrados (sem as letras B-I-N-G-O): arraste os cantos ou o meio.</div>
+    <div class="row">
+      <label class="btn">📷 Tirar foto <input id="scanTake" type="file" accept="image/*" capture="environment" hidden></label>
+      <label class="btn">🖼 Escolher imagem <input id="scanPick" type="file" accept="image/*" hidden></label>
+    </div>
+    <canvas id="scanCanvas" hidden></canvas>
+    <div id="scanStatus" class="small"></div>
+    <div class="row">
+      <button id="scanRead" disabled>Ler cartela</button>
+      <button id="scanClose">Cancelar</button>
+    </div>
   </div>
 </div>
 <script src="app.js" defer></script>
