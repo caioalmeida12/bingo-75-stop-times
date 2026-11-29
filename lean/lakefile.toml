@@ -1,0 +1,9 @@
+name = "bingo_poc"
+defaultTargets = ["ConvexityPoc"]
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+
+[[lean_lib]]
+name = "ConvexityPoc"
