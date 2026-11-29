@@ -1,14 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import { exactSurvivalProb } from "../src/core/bingo";
-import { type BallState, computeLive } from "../src/core/live";
+import { computeLive } from "../src/core/live";
 
-const empty = (): BallState[] => new Array<BallState>(75).fill("none");
 const REGIMES = ["full_card", "specific_column", "any_column_union"] as const;
+const none = (): boolean[] => new Array<boolean>(75).fill(false);
+
+/** Cartela com os primeiros números de cada coluna: B 1-5, I 16-20, N 31-34, G 46-50, O 61-65. */
+const sampleCard = (): boolean[] => {
+  const card = none();
+  const spec: [number, number][] = [
+    [0, 5],
+    [15, 5],
+    [30, 4],
+    [45, 5],
+    [60, 5],
+  ];
+  for (const [start, count] of spec) {
+    for (let i = 0; i < count; i += 1) {
+      card[start + i] = true;
+    }
+  }
+  return card;
+};
 
 describe("probabilidade ao vivo", () => {
-  test("sem marcações, 1 cartela bate com a fórmula exata de 1 jogador", () => {
+  test("sem bolas sorteadas, 1 cartela bate com a fórmula exata de 1 jogador", () => {
     for (const regime of REGIMES) {
-      const r = computeLive([empty()], regime, "B");
+      const r = computeLive(none(), [sampleCard()], regime, "B");
       expect(r.valid).toBe(true);
       for (const m of [0, 10, 24, 40, 60, 74]) {
         expect(r.winWithin[m]).toBeCloseTo(1 - exactSurvivalProb(m, 1, regime, "B"), 8);
@@ -16,9 +34,9 @@ describe("probabilidade ao vivo", () => {
     }
   });
 
-  test("sem marcações, K cartelas batem com a fórmula exata de K jogadores", () => {
+  test("sem bolas sorteadas, K cartelas batem com K jogadores", () => {
     for (const regime of REGIMES) {
-      const r = computeLive([empty(), empty(), empty()], regime, "B");
+      const r = computeLive(none(), [sampleCard(), sampleCard(), sampleCard()], regime, "B");
       for (const m of [5, 15, 30, 45, 60]) {
         expect(r.winWithin[m]).toBeCloseTo(1 - exactSurvivalProb(m, 3, regime, "B"), 8);
       }
@@ -27,36 +45,44 @@ describe("probabilidade ao vivo", () => {
 
   test("ninguém ganha = sobrevivência exata com suas cartelas + as dos outros", () => {
     for (const regime of REGIMES) {
-      const r = computeLive([empty(), empty()], regime, "B", 5);
+      const r = computeLive(none(), [sampleCard(), sampleCard()], regime, "B", 5);
       for (const m of [5, 15, 30, 45, 60]) {
         expect(r.nobodyWithin[m]).toBeCloseTo(exactSurvivalProb(m, 7, regime, "B"), 8);
       }
     }
   });
 
-  test("coluna B completa dá vitória imediata em specific_column", () => {
-    const s = empty();
-    for (let i = 0; i < 5; i += 1) {
-      s[i] = "hit";
-    }
-    const r = computeLive([s], "specific_column", "B");
-    expect(r.winWithin[0]).toBeCloseTo(1, 12);
-  });
-
-  test("marcações impossíveis são rejeitadas", () => {
-    const s = empty();
-    for (let i = 0; i < 6; i += 1) {
-      s[i] = "hit";
-    }
-    expect(computeLive([s], "full_card", "B").valid).toBe(false);
-  });
-
-  test("cartelas minhas não marcadas = jogadores extras", () => {
+  test("cartelas suas sem cadastro = jogadores extras", () => {
     for (const regime of REGIMES) {
-      const r = computeLive([empty()], regime, "B", 0, 2);
+      const r = computeLive(none(), [sampleCard()], regime, "B", 0, 2);
       for (const m of [5, 15, 30, 45, 60]) {
         expect(r.winWithin[m]).toBeCloseTo(1 - exactSurvivalProb(m, 3, regime, "B"), 8);
       }
     }
+  });
+
+  test("coluna B completa dá vitória imediata em specific_column", () => {
+    const drawn = none();
+    for (let i = 0; i < 5; i += 1) {
+      drawn[i] = true;
+    }
+    const r = computeLive(drawn, [sampleCard()], "specific_column", "B");
+    expect(r.needed[0]?.[0]).toBe(0);
+    expect(r.winWithin[0]).toBeCloseTo(1, 12);
+  });
+
+  test("a chance de uma cartela com falta 1 na coluna B é 1/restantes", () => {
+    const drawn = none();
+    for (let i = 0; i < 4; i += 1) {
+      drawn[i] = true; // saem 1-4; falta o 5 na cartela
+    }
+    const r = computeLive(drawn, [sampleCard()], "specific_column", "B");
+    expect(r.winWithin[1]).toBeCloseTo(1 / 71, 10);
+  });
+
+  test("cartela inválida é rejeitada", () => {
+    const card = sampleCard();
+    card[5] = true; // 6 números na coluna B
+    expect(computeLive(none(), [card], "full_card", "B").valid).toBe(false);
   });
 });

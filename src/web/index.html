@@ -14,6 +14,7 @@ h1 { font-size: 1rem; margin: 0; }
 select, button, input { font: inherit; padding: 3px 8px; }
 input[type="number"] { width: 4.5em; }
 label { font-size: .85rem; }
+[hidden] { display: none !important; }
 
 .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .left { display: flex; flex-direction: column; min-height: 0; }
@@ -26,6 +27,7 @@ label { font-size: .85rem; }
 .ball[data-state="hit"] { background: var(--hit); color: #fff; border-color: var(--hit); }
 .ball[data-state="miss"] { background: var(--miss); color: #fff; border-color: var(--miss); text-decoration: line-through; }
 .ball[data-other="1"] { outline: 2px solid #f59e0b; outline-offset: -2px; }
+.ball[data-mine="1"] { outline: 2px solid #2563eb; outline-offset: -2px; font-weight: 700; }
 .hint { font-size: .75rem; opacity: .7; margin: 4px 0 0; }
 
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -34,27 +36,38 @@ label { font-size: .85rem; }
 .big { font-size: clamp(1.4rem, 5vh, 2.4rem); font-weight: 700; line-height: 1.1; }
 #bigMe { color: #2563eb; }
 #bigOther { color: #dc2626; }
-#sub, #needed, #status, #both, #note { opacity: .85; font-size: .8rem; }
+#sub, #status, #both, #note, #cardsInfo { opacity: .85; font-size: .8rem; }
 #err { color: #dc2626; font-size: .8rem; }
 #note { color: #b45309; opacity: 1; }
+.bingo { color: #16a34a; font-size: 1.1rem; }
 table { border-collapse: collapse; width: 100%; font-size: .8rem; }
 td, th { padding: 1px 8px 1px 0; text-align: left; font-weight: normal; }
 th { opacity: .7; }
 svg { width: 100%; flex: 1; min-height: 0; }
 
-/* Celular: resultado compacto no topo, bolas embaixo */
+.modal { position: fixed; inset: 0; background: #0008; display: flex; align-items: center; justify-content: center; z-index: 20; }
+.dialog { background: Canvas; color: CanvasText; padding: 14px; border-radius: 10px; width: min(360px, 94vw); display: flex; flex-direction: column; gap: 8px; }
+.editgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.editgrid input { width: 100%; text-align: center; padding: 6px 0; }
+.editgrid input[data-bad="1"] { outline: 2px solid #dc2626; }
+.eh { text-align: center; font-weight: 700; }
+.free { display: flex; align-items: center; justify-content: center; opacity: .6; font-size: .8rem; border: 1px dashed var(--line); border-radius: 4px; }
+#editStatus { font-size: .8rem; opacity: .85; }
+
 @media (max-width: 700px) {
   html, body { height: auto; }
   .layout { display: flex; flex-direction: column; }
   .right { position: sticky; top: 0; z-index: 5; background: Canvas; padding-bottom: 6px; border-bottom: 1px solid var(--line); order: -1; }
   .board { height: 62vh; flex: none; }
-  table, svg, #both, #needed, .hint { display: none; }
+  table, svg, #both, .hint { display: none; }
 }
 </style>
 </head>
 <body>
 <h1>Bingo 75: chance de vitória ao vivo</h1>
 <div class="controls">
+  <button id="openCards">Minhas cartelas</button>
+  <select id="focus" hidden></select>
   <select id="regime">
     <option value="full_card">Cartela cheia</option>
     <option value="specific_column">Coluna específica</option>
@@ -63,17 +76,17 @@ svg { width: 100%; flex: 1; min-height: 0; }
   <select id="target" hidden>
     <option>B</option><option>I</option><option>N</option><option>G</option><option>O</option>
   </select>
-  <label>Minhas marcadas <input id="cards" type="number" min="1" max="30" value="1"></label>
-  <select id="active" hidden></select>
-  <label>Outras minhas (não marcadas) <input id="unknown" type="number" min="0" max="10000" value="0"></label>
+  <label>Outras minhas (sem cadastro) <input id="unknown" type="number" min="0" max="10000" value="0"></label>
   <label>Cartelas dos outros <input id="others" type="number" min="0" max="1000" value="10"></label>
   <label>Próximas <input id="horizon" type="number" min="1" max="75" value="1"> bolas</label>
+  <label>Bola <input id="quick" type="text" inputmode="numeric" maxlength="2" style="width:3.5em" placeholder="nº + Enter"></label>
+  <button id="undo">Desfazer</button>
   <button id="reset">Zerar</button>
 </div>
 <div class="layout">
   <div class="left">
     <div id="board" class="board"></div>
-    <p class="hint">1 clique = saiu e está na sua cartela (verde) · 2 = saiu e não está (cinza) · 3 = desmarca</p>
+    <p class="hint">Clique na bola que saiu (ou digite o número + Enter). Verde = na cartela em foco · cinza com laranja = só em outra cartela sua · cinza riscado = em nenhuma · contorno azul = falta sair.</p>
   </div>
   <div class="right">
     <div id="status"></div>
@@ -82,13 +95,26 @@ svg { width: 100%; flex: 1; min-height: 0; }
       <div class="card"><div class="lbl">Outro ganha</div><div class="big" id="bigOther">–</div></div>
     </div>
     <div class="card"><div class="lbl">Ninguém ganha</div><div class="big" id="bigNobody">–</div></div>
+    <div id="cardsInfo"></div>
     <div id="sub"></div>
     <div id="both"></div>
-    <div id="needed"></div>
     <div id="note"></div>
     <div id="err"></div>
     <table id="table"></table>
     <svg id="curve" viewBox="0 0 640 170" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+</div>
+
+<div id="modal" class="modal" hidden>
+  <div class="dialog">
+    <div class="controls">
+      <select id="cardSel"></select>
+      <button id="addCard">+ Nova cartela</button>
+      <button id="removeCard">Remover</button>
+    </div>
+    <div id="editGrid" class="editgrid"></div>
+    <div id="editStatus"></div>
+    <button id="closeCards">Fechar</button>
   </div>
 </div>
 <script src="app.js" defer></script>

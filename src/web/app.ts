@@ -1,15 +1,18 @@
-import { type BallState, computeLive } from "../core/live";
+import { type CardGrid, emptyCard, ownership, parseCard } from "../core/cards";
+import { computeLive } from "../core/live";
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 
 const LETTERS = ["B", "I", "N", "G", "O"] as const;
-const MAX_CARDS = 30;
+const STORE = "bingo75:cards:v1";
 
-/** drawn[i]: a bola i + 1 saiu. hits[j][i]: a bola i + 1 está na sua cartela marcada j. */
 const drawn: boolean[] = new Array<boolean>(75).fill(false);
-let hits: boolean[][] = [new Array<boolean>(75).fill(false)];
-let active = 0;
+let order: number[] = [];
+let grids: CardGrid[] = [];
+let focus = 0;
+let editing = 0;
 let regime: VictoryRegime = "full_card";
 let target: ColumnLetter = "B";
+let focusSig = "";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pct = (x: number): string => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
@@ -17,6 +20,53 @@ const readInt = (id: string, min: number, max: number, fallback: number): number
   const v = Number.parseInt($<HTMLInputElement>(id).value, 10);
   return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
 };
+
+const isGrid = (g: unknown): g is CardGrid =>
+  Array.isArray(g) &&
+  g.length === 5 &&
+  g.every(
+    (col) => Array.isArray(col) && col.length === 5 && col.every((x) => typeof x === "string"),
+  );
+
+function load(): void {
+  try {
+    const raw = localStorage.getItem(STORE);
+    if (raw) {
+      const data = JSON.parse(raw) as unknown;
+      if (Array.isArray(data)) {
+        grids = data.filter(isGrid);
+      }
+    }
+  } catch {
+    grids = [];
+  }
+}
+
+function save(): void {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(grids));
+  } catch {
+    // sem armazenamento: as cartelas valem só até recarregar
+  }
+}
+
+interface Reg {
+  index: number;
+  own: boolean[];
+}
+
+function registered(): Reg[] {
+  const out: Reg[] = [];
+  grids.forEach((g, index) => {
+    const p = parseCard(g);
+    if (p.complete) {
+      out.push({ index, own: ownership(p.numbers) });
+    }
+  });
+  return out;
+}
+
+/* ---------- bolas ---------- */
 
 const buttons: HTMLButtonElement[] = [];
 const board = $("board");
@@ -32,44 +82,51 @@ LETTERS.forEach((letter, c) => {
     const b = document.createElement("button");
     b.className = "ball";
     b.textContent = String(idx + 1);
-    b.onclick = () => {
-      const mine = hits[active];
-      if (!mine) {
-        return;
-      }
-      if (!drawn[idx]) {
-        drawn[idx] = true;
-        mine[idx] = true; // saiu e está na cartela ativa
-      } else if (mine[idx]) {
-        mine[idx] = false; // saiu e não está na cartela ativa
-      } else if (hits.some((hh) => hh[idx])) {
-        mine[idx] = true; // está em outra cartela: não dá para "desmarcar" a bola
-      } else {
-        drawn[idx] = false; // desmarca
-      }
-      render();
-    };
+    b.onclick = () => toggleBall(idx);
     buttons[idx] = b;
     col.append(b);
   }
   board.append(col);
 });
 
-function syncCards(): number {
-  const n = readInt("cards", 1, MAX_CARDS, 1);
-  while (hits.length < n) {
-    hits.push(new Array<boolean>(75).fill(false));
+function toggleBall(idx: number): void {
+  if (drawn[idx]) {
+    drawn[idx] = false;
+    order = order.filter((x) => x !== idx);
+  } else {
+    drawn[idx] = true;
+    order.push(idx);
   }
-  hits = hits.slice(0, n);
-  active = Math.min(active, n - 1);
-  const sel = $<HTMLSelectElement>("active");
-  if (sel.options.length !== n) {
-    sel.innerHTML = hits.map((_, j) => `<option value="${j}">Cartela ${j + 1}</option>`).join("");
-  }
-  sel.value = String(active);
-  sel.hidden = n === 1;
-  return n;
+  render();
 }
+
+$<HTMLInputElement>("quick").onkeydown = (e) => {
+  if (e.key !== "Enter") {
+    return;
+  }
+  const input = e.target as HTMLInputElement;
+  const n = Number.parseInt(input.value, 10);
+  input.value = "";
+  if (Number.isInteger(n) && n >= 1 && n <= 75) {
+    toggleBall(n - 1);
+  }
+};
+
+$("undo").onclick = () => {
+  const last = order.pop();
+  if (last !== undefined) {
+    drawn[last] = false;
+    render();
+  }
+};
+
+$("reset").onclick = () => {
+  drawn.fill(false);
+  order = [];
+  render();
+};
+
+/* ---------- controles ---------- */
 
 $<HTMLSelectElement>("regime").onchange = (e) => {
   regime = (e.target as HTMLSelectElement).value as VictoryRegime;
@@ -80,21 +137,120 @@ $<HTMLSelectElement>("target").onchange = (e) => {
   target = (e.target as HTMLSelectElement).value as ColumnLetter;
   render();
 };
-$<HTMLSelectElement>("active").onchange = (e) => {
-  active = Number.parseInt((e.target as HTMLSelectElement).value, 10) || 0;
+$<HTMLSelectElement>("focus").onchange = (e) => {
+  focus = Number.parseInt((e.target as HTMLSelectElement).value, 10) || 0;
   render();
 };
-$("cards").oninput = render;
 $("unknown").oninput = render;
 $("others").oninput = render;
 $("horizon").oninput = render;
-$("reset").onclick = () => {
-  drawn.fill(false);
-  for (const h of hits) {
-    h.fill(false);
+
+/* ---------- editor de cartelas ---------- */
+
+const inputs: HTMLInputElement[][] = [];
+
+function updateEditorStatus(): void {
+  const g = grids[editing];
+  if (!g) {
+    $("editStatus").textContent = "";
+    return;
   }
+  const p = parseCard(g);
+  inputs.forEach((col, c) =>
+    col.forEach((inp, r) => {
+      inp.dataset.bad = p.cellErrors[c]?.[r] ? "1" : "0";
+    }),
+  );
+  $("editStatus").textContent = p.error
+    ? p.error
+    : p.complete
+      ? "Cartela completa (24 números)."
+      : `${p.numbers.length}/24 números. Cartelas incompletas não entram no cálculo.`;
+}
+
+function renderEditor(): void {
+  const sel = $<HTMLSelectElement>("cardSel");
+  sel.innerHTML = grids.map((_, j) => `<option value="${j}">Cartela ${j + 1}</option>`).join("");
+  editing = Math.min(editing, Math.max(0, grids.length - 1));
+  sel.value = String(editing);
+  const area = $("editGrid");
+  area.innerHTML = "";
+  inputs.length = 0;
+  const g = grids[editing];
+  $("removeCard").hidden = !g;
+  if (!g) {
+    area.textContent = "Nenhuma cartela. Clique em “+ Nova cartela”.";
+    $("editStatus").textContent = "";
+    return;
+  }
+  for (const l of LETTERS) {
+    const h = document.createElement("div");
+    h.className = "eh";
+    h.textContent = l;
+    area.append(h);
+  }
+  for (let c = 0; c < 5; c += 1) {
+    inputs.push([]);
+  }
+  for (let r = 0; r < 5; r += 1) {
+    for (let c = 0; c < 5; c += 1) {
+      if (c === 2 && r === 2) {
+        const free = document.createElement("div");
+        free.className = "free";
+        free.textContent = "livre";
+        area.append(free);
+        inputs[c]?.push(document.createElement("input"));
+        continue;
+      }
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.inputMode = "numeric";
+      inp.maxLength = 2;
+      inp.placeholder = `${c * 15 + 1}-${c * 15 + 15}`;
+      inp.value = g[c]?.[r] ?? "";
+      inp.oninput = () => {
+        const col = g[c];
+        if (col) {
+          col[r] = inp.value;
+        }
+        save();
+        updateEditorStatus();
+        render();
+      };
+      inputs[c]?.push(inp);
+      area.append(inp);
+    }
+  }
+  updateEditorStatus();
+}
+
+$("openCards").onclick = () => {
+  $("modal").hidden = false;
+  renderEditor();
+};
+$("closeCards").onclick = () => {
+  $("modal").hidden = true;
   render();
 };
+$<HTMLSelectElement>("cardSel").onchange = (e) => {
+  editing = Number.parseInt((e.target as HTMLSelectElement).value, 10) || 0;
+  renderEditor();
+};
+$("addCard").onclick = () => {
+  grids.push(emptyCard());
+  editing = grids.length - 1;
+  save();
+  renderEditor();
+  render();
+};
+$("removeCard").onclick = () => {
+  grids.splice(editing, 1);
+  save();
+  renderEditor();
+  render();
+};
+
+/* ---------- resultado ---------- */
 
 function drawCurves(
   me: readonly number[],
@@ -131,36 +287,92 @@ function clearResult(): void {
   for (const id of ["bigMe", "bigOther", "bigNobody"]) {
     $(id).textContent = "–";
   }
-  $("sub").textContent = "";
-  $("both").textContent = "";
-  $("needed").textContent = "";
-  $("note").textContent = "";
+  for (const id of ["sub", "both", "note", "cardsInfo"]) {
+    $(id).textContent = "";
+  }
   $("table").innerHTML = "";
   $("curve").innerHTML = "";
 }
 
+/** Quantos números faltam para ganhar no regime atual, e em quais colunas. */
+function toGo(need: readonly number[]): { count: number; cols: number[] } {
+  if (regime === "full_card") {
+    return {
+      count: need.reduce((a, b) => a + b, 0),
+      cols: need.map((n, c) => (n > 0 ? c : -1)).filter((c) => c >= 0),
+    };
+  }
+  if (regime === "specific_column") {
+    const t = LETTERS.indexOf(target);
+    return { count: need[t] ?? 0, cols: [t] };
+  }
+  let best = 0;
+  need.forEach((n, c) => {
+    if (n < (need[best] ?? 99)) {
+      best = c;
+    }
+  });
+  return { count: need[best] ?? 0, cols: [best] };
+}
+
+function missingNumbers(own: readonly boolean[], cols: readonly number[]): number[] {
+  const out: number[] = [];
+  for (const c of cols) {
+    for (let i = 0; i < 15; i += 1) {
+      const idx = c * 15 + i;
+      if (own[idx] === true && !drawn[idx]) {
+        out.push(idx + 1);
+      }
+    }
+  }
+  return out;
+}
+
+function syncFocus(reg: readonly Reg[]): Reg | undefined {
+  const sig = reg.map((x) => x.index).join(",");
+  const sel = $<HTMLSelectElement>("focus");
+  if (sig !== focusSig) {
+    focusSig = sig;
+    sel.innerHTML = reg
+      .map((x) => `<option value="${x.index}">Cartela ${x.index + 1}</option>`)
+      .join("");
+  }
+  const found = reg.find((x) => x.index === focus) ?? reg[0];
+  if (found) {
+    focus = found.index;
+    sel.value = String(focus);
+  }
+  sel.hidden = reg.length <= 1;
+  return found;
+}
+
 function render(): void {
-  const nCards = syncCards();
-  const mine = hits[active] ?? [];
+  const reg = registered();
+  const focusReg = syncFocus(reg);
+  const unknown = readInt("unknown", 0, 10000, 0);
+  const others = readInt("others", 0, 1000, 10);
+  const totalMine = reg.length + unknown;
+  $("openCards").textContent =
+    `Minhas cartelas (${reg.length}${grids.length > reg.length ? ` de ${grids.length}` : ""})`;
 
   buttons.forEach((b, i) => {
     const isDrawn = drawn[i] === true;
-    const isMine = mine[i] === true;
-    b.dataset.state = !isDrawn ? "none" : isMine ? "hit" : "miss";
-    b.dataset.other = isDrawn && !isMine && hits.some((h) => h[i]) ? "1" : "0";
+    const onFocus = focusReg?.own[i] === true;
+    const onAny = reg.some((x) => x.own[i] === true);
+    b.dataset.state = !isDrawn ? "none" : onFocus ? "hit" : "miss";
+    b.dataset.other = isDrawn && !onFocus && onAny ? "1" : "0";
+    b.dataset.mine = !isDrawn && onFocus ? "1" : "0";
   });
 
-  const cards: BallState[][] = hits.map((h) =>
-    drawn.map((d, i): BallState => (!d ? "none" : h[i] ? "hit" : "miss")),
+  const r = computeLive(
+    drawn,
+    reg.map((x) => x.own),
+    regime,
+    target,
+    others,
+    unknown,
   );
-  const others = readInt("others", 0, 1000, 10);
-  const unknown = readInt("unknown", 0, 10000, 0);
-  const totalMine = nCards + unknown;
-  const r = computeLive(cards, regime, target, others, unknown);
-
-  const hitCount = mine.filter(Boolean).length;
-  $("status").textContent =
-    `Sorteadas: ${r.drawn} · na cartela${nCards > 1 ? ` ${active + 1}` : ""}: ${hitCount}`;
+  $("status").textContent = `Sorteadas: ${r.drawn}`;
   $("err").textContent = r.error ?? "";
 
   if (!r.valid) {
@@ -182,7 +394,7 @@ function render(): void {
   const other = r.otherWithin;
   const nobody = r.nobodyWithin;
 
-  $("bigMe").textContent = pct(me[mm] ?? 0);
+  $("bigMe").textContent = totalMine === 0 ? "–" : pct(me[mm] ?? 0);
   $("bigOther").textContent = showOthers ? pct(other[mm] ?? 0) : "–";
   $("bigNobody").textContent = showOthers
     ? pct(nobody[mm] ?? 0)
@@ -191,22 +403,43 @@ function render(): void {
       : "–";
   $("sub").textContent =
     `Próxima${mm > 1 ? "s" : ""} ${mm} bola${mm > 1 ? "s" : ""} · ` +
-    `${totalMine} cartela${totalMine > 1 ? "s" : ""} sua${totalMine > 1 ? "s" : ""} ` +
-    `(${nCards} marcada${nCards > 1 ? "s" : ""}) · ` +
+    `${totalMine} cartela${totalMine === 1 ? "" : "s"} sua${totalMine === 1 ? "" : "s"} ` +
+    `(${reg.length} cadastrada${reg.length === 1 ? "" : "s"}) · ` +
     `${others} cartela${others === 1 ? "" : "s"} de outros`;
   $("both").textContent = showOthers
-    ? `Você e outro ganham no mesmo intervalo: ${pct(r.bothWithin[mm] ?? 0)} (por isso as duas chances podem somar mais de 100%)`
+    ? `Você e outro ganham no mesmo intervalo: ${pct(r.bothWithin[mm] ?? 0)} (as duas chances podem somar mais de 100%)`
     : "";
-  const need = r.needed[active] ?? [];
-  $("needed").textContent =
-    `Faltam na cartela${nCards > 1 ? ` ${active + 1}` : ""}: ` +
-    LETTERS.map((l, i) => `${l} ${need[i]}`).join(" · ");
   $("note").textContent =
     (others > 0 || unknown > 0) && !r.othersValid
-      ? "Com essas bolas, alguma cartela não marcada já teria ganhado. O jogo não estaria mais em andamento, então não há cálculo para elas."
-      : "";
+      ? "Com essas bolas, alguma cartela sem cadastro já teria ganhado. Não há cálculo para elas."
+      : totalMine === 0
+        ? "Cadastre uma cartela em “Minhas cartelas” ou informe cartelas sem cadastro."
+        : "";
 
-  const rows: string[] = ["<tr><th>intervalo</th><th>você</th><th>outro</th><th>ninguém</th></tr>"];
+  // cartelas mais perto de ganhar
+  const ranked = reg
+    .map((x, j) => {
+      const g = toGo(r.needed[j] ?? []);
+      return { x, count: g.count, missing: missingNumbers(x.own, g.cols) };
+    })
+    .sort((a, b) => a.count - b.count);
+  const winners = ranked.filter((c) => c.count === 0);
+  $("cardsInfo").innerHTML =
+    (winners.length > 0
+      ? `<b class="bingo">BINGO! Cartela${winners.length > 1 ? "s" : ""} ${winners.map((w) => w.x.index + 1).join(", ")}</b><br>`
+      : "") +
+    ranked
+      .filter((c) => c.count > 0)
+      .slice(0, 4)
+      .map(
+        (c) =>
+          `Cartela ${c.x.index + 1}: faltam ${c.count}${c.count <= 5 ? ` (${c.missing.join(", ")})` : ""}`,
+      )
+      .join("<br>");
+
+  const rows: string[] = [
+    "<tr><th>intervalo</th><th>você</th><th>outro</th><th>ninguém</th></tr>",
+  ];
   for (const k of [1, 3, 5, 10, 20]) {
     if (k <= last) {
       rows.push(
@@ -220,4 +453,5 @@ function render(): void {
   $("curve").innerHTML = drawCurves(me, other, nobody, showOthers);
 }
 
+load();
 render();

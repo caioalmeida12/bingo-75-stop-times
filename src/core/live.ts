@@ -1,17 +1,15 @@
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 import { COLUMN_SIZE, COLUMNS, REQUIRED_PER_COLUMN, TOTAL_BALLS, combinations } from "./bingo";
 
-export type BallState = "none" | "hit" | "miss";
-
 export interface LiveResult {
   valid: boolean;
   error: string | null;
   drawn: number;
-  /** needed[j][c] = dezenas da cartela j que ainda faltam sair na coluna c */
+  /** needed[j][c] = números da cartela j que ainda faltam sair na coluna c */
   needed: number[][];
   /** winWithin[m] = P(pelo menos uma cartela sua ganhar nas próximas m bolas) */
   winWithin: number[];
-  /** false se, com as bolas sorteadas, algum outro jogador já teria ganhado */
+  /** false se, com as bolas sorteadas, alguma cartela aleatória já teria ganhado */
   othersValid: boolean;
   /** otherWithin[m] = P(pelo menos uma cartela dos outros ganhar nas próximas m bolas) */
   otherWithin: number[];
@@ -34,65 +32,61 @@ const EMPTY: LiveResult = {
 };
 
 /**
- * cards[j][i] é o estado da bola i + 1 na cartela marcada j (colunas de 15 em 15).
- * Todas as cartelas devem concordar em quais bolas saíram (none = não saiu).
- * `others` = cartelas dos outros jogadores (aleatórias, desconhecidas).
- * `mineUnknown` = cartelas suas que você não marcou (tratadas como aleatórias).
+ * drawn[i]: a bola i + 1 já saiu.
+ * cards[j][i]: o número i + 1 está na sua cartela cadastrada j (24 números por cartela).
+ * others: cartelas dos outros jogadores (aleatórias, desconhecidas).
+ * mineUnknown: cartelas suas sem cadastro (tratadas como aleatórias).
  */
 export function computeLive(
-  cards: readonly (readonly BallState[])[],
+  drawn: readonly boolean[],
+  cards: readonly (readonly boolean[])[],
   regime: VictoryRegime,
   target: ColumnLetter,
   others = 0,
   mineUnknown = 0,
 ): LiveResult {
-  const first = cards[0] ?? [];
   const u: number[] = [];
-  let drawn = 0;
+  let drawnCount = 0;
   for (let c = 0; c < COLUMNS.length; c += 1) {
     let d = 0;
     for (let i = 0; i < COLUMN_SIZE; i += 1) {
-      if ((first[c * COLUMN_SIZE + i] ?? "none") !== "none") {
+      if (drawn[c * COLUMN_SIZE + i] === true) {
         d += 1;
       }
     }
-    drawn += d;
+    drawnCount += d;
     u.push(COLUMN_SIZE - d);
   }
 
-  const needs: number[][] = [];
   let error: string | null = null;
-  cards.forEach((states, j) => {
-    const need: number[] = [];
-    for (let c = 0; c < COLUMNS.length; c += 1) {
-      const letter = COLUMNS[c] ?? "B";
-      let hits = 0;
+  const needs: number[][] = cards.map((card, j) =>
+    COLUMNS.map((letter, c) => {
+      let total = 0;
+      let missing = 0;
       for (let i = 0; i < COLUMN_SIZE; i += 1) {
-        if (states[c * COLUMN_SIZE + i] === "hit") {
-          hits += 1;
+        const idx = c * COLUMN_SIZE + i;
+        if (card[idx] === true) {
+          total += 1;
+          if (drawn[idx] !== true) {
+            missing += 1;
+          }
         }
       }
-      const n = REQUIRED_PER_COLUMN[letter] - hits;
-      const tag = cards.length > 1 ? ` (cartela ${j + 1})` : "";
-      if (n < 0) {
-        error = `Coluna ${letter}${tag}: mais de ${REQUIRED_PER_COLUMN[letter]} acertos (a cartela tem só ${REQUIRED_PER_COLUMN[letter]} dezenas aqui).`;
-      } else if (n > (u[c] ?? 0)) {
-        error = `Coluna ${letter}${tag}: bolas demais marcadas como fora da cartela (ela precisa de ${REQUIRED_PER_COLUMN[letter]} dezenas aqui).`;
+      if (total !== REQUIRED_PER_COLUMN[letter]) {
+        error = `Cartela ${j + 1}: a coluna ${letter} deve ter ${REQUIRED_PER_COLUMN[letter]} números.`;
       }
-      need.push(n);
-    }
-    needs.push(need);
-  });
+      return missing;
+    }),
+  );
 
-  const needed = needs.map((n) => n.map((x) => Math.max(0, x)));
-  if (error || cards.length === 0) {
-    return { ...EMPTY, error, drawn, needed };
+  if (error) {
+    return { ...EMPTY, error, drawn: drawnCount, needed: needs };
   }
 
-  const remaining = TOTAL_BALLS - drawn;
+  const remaining = TOTAL_BALLS - drawnCount;
   const tIdx = COLUMNS.indexOf(target);
 
-  // Cartelas com as mesmas faltas são agrupadas (no início do jogo, todas são iguais).
+  // Cartelas com as mesmas faltas são agrupadas.
   const groupMap = new Map<string, { need: number[]; count: number }>();
   for (const need of needs) {
     const key = need.join(",");
@@ -174,7 +168,7 @@ export function computeLive(
               (W[3]?.[k3] ?? 0) *
               (W[4]?.[k4] ?? 0);
 
-            // P(nenhuma cartela sua marcada ganhou | contagens)
+            // P(nenhuma cartela sua cadastrada ganhou | contagens)
             let noneMine = 1;
             for (const g of groups) {
               for (let c = 0; c < 5; c += 1) {
@@ -226,8 +220,8 @@ export function computeLive(
   return {
     valid: true,
     error: null,
-    drawn,
-    needed,
+    drawn: drawnCount,
+    needed: needs,
     winWithin,
     othersValid,
     otherWithin,
