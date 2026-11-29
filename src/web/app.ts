@@ -505,14 +505,45 @@ function renderAlert(): void {
 }
 
 function renderOneAway(): void {
-  const one = statuses.filter((s) => s.status.finishers.length > 0);
+  const letterOneAway: string[] = [];
+  const letterHits: string[] = [];
+
+  statuses.forEach(({ index, status }) => {
+    LETTERS.forEach((letter, column) => {
+      const manuallyClaimed = claimed[index]?.[column] === true;
+      const remaining = status.need[column] ?? 0;
+
+      if (manuallyClaimed) {
+        letterHits.push(`<b>${letter}</b> marcada como batida (cartela ${index + 1})`);
+      } else if (remaining === 0) {
+        letterHits.push(`<b>${letter}</b> bateu (cartela ${index + 1})`);
+      } else if (remaining === 1) {
+        letterOneAway.push(`<b>${letter}</b> (cartela ${index + 1})`);
+      }
+    });
+  });
+
+  const regimeOneAway = statuses
+    .filter((s) => s.status.finishers.length > 0)
+    .map(
+      (s) =>
+        `<b>${s.status.finishers.join(" ou ")}</b> (cartela ${s.index + 1})`,
+    );
+
+  const sections: string[] = [];
+  if (letterOneAway.length > 0) {
+    sections.push(`⭐ Falta 1 para bater letra: ${letterOneAway.join(" · ")}`);
+  }
+  if (letterHits.length > 0) {
+    sections.push(`✓ Letras já batidas: ${letterHits.join(" · ")}`);
+  }
+  if (regimeOneAway.length > 0) {
+    sections.push(`🎯 Falta 1 para o objetivo atual: ${regimeOneAway.join(" · ")}`);
+  }
+
   const box = $("oneAway");
-  box.hidden = one.length === 0;
-  box.innerHTML = one.length
-    ? `⭐ Falta 1: ${one
-        .map((s) => `<b>${s.status.finishers.join(" ou ")}</b> (cartela ${s.index + 1})`)
-        .join(" · ")}`
-    : "";
+  box.hidden = sections.length === 0;
+  box.innerHTML = sections.join("<br>");
 }
 
 function renderHistory(): void {
@@ -541,10 +572,17 @@ function renderCardsView(): void {
             : st.bingo
               ? "BATEU!"
               : `faltam ${st.count}`;
-        const head = LETTERS.map(
-          (l, c) =>
-            `<button class="hd" data-claim="${j},${c}" data-on="${mask[c] ? 1 : 0}">${l}${mask[c] ? "✓" : ""}</button>`,
-        ).join("");
+        const head = LETTERS.map((letter, column) => {
+          const manuallyClaimed = mask[column] === true;
+          const automaticallyHit = st?.need[column] === 0;
+          const marked = manuallyClaimed || automaticallyHit;
+          const description = manuallyClaimed
+            ? `${letter}: marcada manualmente como batida. Clique para desmarcar.`
+            : automaticallyHit
+              ? `${letter}: todos os números da coluna já saíram. Clique para marcar manualmente.`
+              : `${letter}: clique se esta letra já foi batida por alguém.`;
+          return `<button class="hd" data-claim="${j},${column}" data-on="${manuallyClaimed ? 1 : 0}" data-hit="${automaticallyHit ? 1 : 0}" title="${description}" aria-label="${description}">${letter}${marked ? "✓" : ""}</button>`;
+        }).join("");
         const body = cells
           .flat()
           .map(
