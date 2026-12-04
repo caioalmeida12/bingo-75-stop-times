@@ -1,4 +1,4 @@
-const CACHE = "bingo75-mx9m26jo";
+const CACHE = "bingo75-mx9mdcsw";
 const OCR_CACHE = "ocr-v1";
 const FILES = [
   "./",
@@ -39,22 +39,45 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") {
     return;
   }
+  const url = new URL(req.url);
+  const isOcr = url.pathname.includes("/ocr/");
+  const isShell =
+    req.mode === "navigate" ||
+    url.pathname.endsWith("/") ||
+    url.pathname.endsWith("/index.html") ||
+    url.pathname.endsWith("/app.js");
+
+  if (isShell) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() =>
+          caches
+            .match(req, { ignoreSearch: true })
+            .then((hit) => hit ?? (req.mode === "navigate" ? caches.match("index.html") : Response.error())),
+        ),
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((hit) => {
       if (hit) {
         return hit;
       }
-      return fetch(req)
-        .then((res) => {
-          if (res.ok && new URL(req.url).pathname.includes("/ocr/")) {
-            const copy = res.clone();
-            caches.open(OCR_CACHE).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() =>
-          req.mode === "navigate" ? caches.match("index.html") : Response.error(),
-        );
+      return fetch(req).then((res) => {
+        if (res.ok && isOcr) {
+          const copy = res.clone();
+          caches.open(OCR_CACHE).then((c) => c.put(req, copy));
+        }
+        return res;
+      });
     }),
   );
 });
