@@ -8,6 +8,7 @@ import {
   cardStatus,
   finishersOf,
   historyList,
+  pendingWinEvents,
   pendingWinners,
   toGo,
 } from "../src/core/status";
@@ -260,5 +261,32 @@ describe("cartela desenhada", () => {
     const cells = cardCells(g, none(), new Set());
     expect(cells[0]?.[0]).toEqual({ n: null, state: "open" });
     expect(cells[4]?.[4]).toEqual({ n: null, state: "open" });
+  });
+});
+
+describe("pendingWinEvents", () => {
+  test("notifica letra batida e ignora letras já cortadas globalmente", () => {
+    const st = [{ index: 0, status: { need: [0, 3, 2, 0, 4] } }];
+    const r1 = pendingWinEvents(st, [false, false, false, false, false], []);
+    expect(r1.events).toEqual([
+      { index: 0, fullCard: false, cols: [0, 3], keys: ["col:0:0", "col:0:3"] },
+    ]);
+
+    const r2 = pendingWinEvents(st, [true, false, false, false, false], []);
+    expect(r2.events).toEqual([{ index: 0, fullCard: false, cols: [3], keys: ["col:0:3"] }]);
+  });
+
+  test("notifica cartela cheia e limpa confirmações quando bola é desfeita", () => {
+    const full = [{ index: 2, status: { need: [0, 0, 0, 0, 0] } }];
+    const r1 = pendingWinEvents(full, [true, true, true, true, true], []);
+    expect(r1.events).toEqual([{ index: 2, fullCard: true, cols: [], keys: ["full:2"] }]);
+
+    const rAcked = pendingWinEvents(full, [true, true, true, true, true], ["full:2"]);
+    expect(rAcked.events).toEqual([]);
+    expect(rAcked.acked).toEqual(["full:2"]);
+
+    const undone = [{ index: 2, status: { need: [1, 0, 0, 0, 0] } }];
+    const rUndone = pendingWinEvents(undone, [true, true, true, true, true], ["full:2"]);
+    expect(rUndone.acked).toEqual([]);
   });
 });

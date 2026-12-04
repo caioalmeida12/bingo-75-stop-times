@@ -3,12 +3,13 @@ import { cardCurves, computeLive } from "../core/live";
 import { type CardPace, bestPace, cardPace } from "../core/pace";
 import {
   type CardStatus,
+  type WinEvent,
   bestWorst,
   cardCells,
   cardStatus,
   finishersOf,
   historyList,
-  pendingWinners,
+  pendingWinEvents,
 } from "../core/status";
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 import { openScanner, setupScanner } from "./scan";
@@ -24,8 +25,8 @@ const drawn: boolean[] = new Array<boolean>(75).fill(false);
 let order: number[] = [];
 let grids: CardGrid[] = [];
 let claimedCols: boolean[] = noClaims();
-let acked: number[] = [];
-let pending: number[] = [];
+let ackedWinKeys: string[] = [];
+let pendingWins: WinEvent[] = [];
 let statuses: { index: number; status: CardStatus }[] = [];
 let paces: { index: number; pace: CardPace }[] = [];
 let focus = 0;
@@ -90,7 +91,7 @@ function saveState(): void {
         target,
         focus,
         claimedCols,
-        acked,
+        ackedWinKeys,
         unknown: readInt("unknown", 0, 10000, 0),
         others: readInt("others", 0, 1000, 10),
         horizon: readInt("horizon", 1, 75, 1),
@@ -143,8 +144,8 @@ function loadState(): void {
         }
       }
     }
-    if (Array.isArray(s.acked)) {
-      acked = s.acked.filter((x): x is number => typeof x === "number");
+    if (Array.isArray(s.ackedWinKeys)) {
+      ackedWinKeys = s.ackedWinKeys.filter((x): x is string => typeof x === "string");
     }
     for (const key of ["unknown", "others", "horizon"] as const) {
       if (typeof s[key] === "number") {
@@ -255,15 +256,26 @@ $("reset").onclick = () => {
   }
   drawn.fill(false);
   order = [];
-  acked = [];
+  ackedWinKeys = [];
   claimedCols.fill(false);
   render();
 };
 
-$("ack").onclick = () => {
-  acked = [...new Set([...acked, ...pending])];
+function acknowledgePendingWins(cutLetters: boolean): void {
+  const newKeys = pendingWins.flatMap((ev) => ev.keys);
+  ackedWinKeys = [...new Set([...ackedWinKeys, ...newKeys])];
+  if (cutLetters) {
+    for (const ev of pendingWins) {
+      for (const c of ev.cols) {
+        claimedCols[c] = true;
+      }
+    }
+  }
   render();
-};
+}
+
+$("ack").onclick = () => acknowledgePendingWins(false);
+$("ackCut").onclick = () => acknowledgePendingWins(true);
 
 /* ---------- abas ---------- */
 
@@ -447,7 +459,7 @@ $("addCard").onclick = () => {
 };
 $("removeCard").onclick = () => {
   grids.splice(editing, 1);
-  acked = [];
+  ackedWinKeys = [];
   saveCards();
   renderEditor();
   render();
@@ -530,21 +542,98 @@ function syncFocus(reg: readonly Reg[]): Reg | undefined {
 }
 
 function renderAlert(): void {
-  if (pending.length === 0) {
+  if (pendingWins.length === 0) {
     $("alert").hidden = true;
     lastWinSig = "";
     return;
   }
-  const names = pending.map((i) => {
-    const st = statuses.find((s) => s.index === i)?.status;
-    const cols = st && st.hitCols.length > 0 ? ` (coluna ${st.hitCols.join(", ")})` : "";
-    return `Cartela ${i + 1}${cols}`;
-  });
-  $("alertText").textContent = `BINGO! ${names.join(" · ")}`;
+
+  const anyFull = pendingWins.some((ev) => ev.fullCard);
+  const allCols = [...new Set(pendingWins.flatMap((ev) => ev.cols))].sort((a, b) => a - b);
+  const colNames = allCols.map((c) => LETTERS[c] ?? "");
+
+  $("alertKicker").textContent = anyFull ? "BINGO · CARTELA CHEIA!" : "BINGO · LETRA BATIDA!";
+  const titleParts: string[] = [];
+  if (anyFull) {
+    titleParts.push("Cartela cheia");
+  }
+  if (colNames.length > 0) {
+    titleParts.push(`${colNames.length === 1 ? "Letra" : "Letras"} ${colNames.join(", ")}`);
+  }
+  $("alertText").textContent =
+    `${titleParts.join(" + ")} · ${pendingWins.map((ev) => `Cartela ${ev.index + 1}`).join(" · ")}`;
+
+  $("winCards").innerHTML = pendingWins
+    .map((ev) => {
+      const g = grids[ev.index];
+      if (!g) {
+        return "";
+      }
+      const winColSet = new Set(ev.cols);
+      const cells = cardCells(g, drawn, new Set());
+      const tag = ev.fullCard
+        ? "CARTELA CHEIA!"
+        : `${ev.cols.length === 1 ? "Letra" : "Letras"} ${ev.cols.map((c) => LETTERS[c] ?? "").join(", ")}`;
+
+      const summaryParts: string[] = [];
+      if (ev.fullCard) {
+        summaryParts.push("Todos os 24 números sorteados");
+      } else {
+        for (const c of ev.cols) {
+          const letter = LETTERS[c] ?? "";
+          const nums = (g[c] ?? [])
+            .map((raw) => Number(raw.trim()))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= 75);
+          summaryParts.push(`${letter}: ${nums.join(" · ")}`);
+        }
+      }
+
+      const heads = LETTERS.map((letter, c) => {
+        const isWin = ev.fullCard || winColSet.has(c);
+        return `<div class="win-hd" data-win="${isWin ? 1 : 0}">${letter}</div>`;
+      }).join("");
+
+      const body = cells
+        .map((row) =>
+          row
+            .map((cell, c) => {
+              const isWin = ev.fullCard || winColSet.has(c);
+              return `<div class="win-cell" data-s="${cell.state}" data-win="${isWin ? 1 : 0}">${cell.state === "free" ? "★" : (cell.n ?? "")}</div>`;
+            })
+            .join(""),
+        )
+        .join("");
+
+      return (
+        `<div class="win-card">` +
+        `<div class="win-card-head"><span class="win-card-num">Cartela ${ev.index + 1}</span><span class="win-card-tag">${tag}</span></div>` +
+        `<div class="win-nums">${summaryParts.join(" · ")}</div>` +
+        `<div class="win-grid">${heads}${body}</div>` +
+        `</div>`
+      );
+    })
+    .join("");
+
+  const cutBtn = $("ackCut");
+  const ackBtn = $("ack");
+  if (colNames.length > 0) {
+    cutBtn.hidden = false;
+    cutBtn.textContent =
+      colNames.length === 1
+        ? `Conferido e cortar letra ${colNames[0]}`
+        : `Conferido e cortar letras ${colNames.join(", ")}`;
+    ackBtn.className = "btn-ghost";
+    ackBtn.textContent = "Só fechar";
+  } else {
+    cutBtn.hidden = true;
+    ackBtn.className = "btn-win";
+    ackBtn.textContent = "Conferido";
+  }
+
   $("alert").hidden = false;
-  const sig = pending.join(",");
+  const sig = pendingWins.flatMap((ev) => ev.keys).join(",");
   if (sig !== lastWinSig) {
-    navigator.vibrate?.([300, 100, 300, 100, 300]);
+    navigator.vibrate?.([250, 80, 250, 80, 350]);
   }
   lastWinSig = sig;
 }
@@ -706,9 +795,9 @@ function render(): void {
     index: x.index,
     pace: cardPace(x.own, drawn, regime, target, claimedCols),
   }));
-  const pw = pendingWinners(statuses, acked);
-  pending = pw.pending;
-  acked = pw.acked;
+  const pw = pendingWinEvents(statuses, claimedCols, ackedWinKeys);
+  pendingWins = pw.events;
+  ackedWinKeys = pw.acked;
   saveState();
 
   const finishing = new Set(finishersOf(statuses.map((s) => s.status)));

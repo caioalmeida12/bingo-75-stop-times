@@ -109,6 +109,63 @@ export function pendingWinners(
   };
 }
 
+export interface WinEvent {
+  index: number;
+  fullCard: boolean;
+  /** Índices 0..4 das letras recém-batidas (não cortadas e não conferidas). */
+  cols: number[];
+  /** Chaves de confirmação para este evento. */
+  keys: string[];
+}
+
+/**
+ * Detecta vitórias pendentes de conferência (cartela cheia ou letra aberta batida),
+ * ignorando letras já cortadas globalmente e removendo confirmações obsoletas.
+ */
+export function pendingWinEvents(
+  statuses: readonly { index: number; status: { need: readonly number[] } }[],
+  claimedCols: readonly boolean[],
+  ackedKeys: readonly string[],
+): { events: WinEvent[]; acked: string[] } {
+  const active = new Set<string>();
+  const events: WinEvent[] = [];
+
+  for (const { index, status } of statuses) {
+    const full = status.need.length === COLUMNS.length && status.need.every((n) => n === 0);
+    const fullKey = `full:${index}`;
+    if (full) {
+      active.add(fullKey);
+    }
+
+    const pendingCols: number[] = [];
+    const eventKeys: string[] = [];
+    const pendingFull = full && !ackedKeys.includes(fullKey);
+    if (pendingFull) {
+      eventKeys.push(fullKey);
+    }
+
+    for (let c = 0; c < COLUMNS.length; c += 1) {
+      if (claimedCols[c] !== true && status.need[c] === 0) {
+        const colKey = `col:${index}:${c}`;
+        active.add(colKey);
+        if (!ackedKeys.includes(colKey)) {
+          pendingCols.push(c);
+          eventKeys.push(colKey);
+        }
+      }
+    }
+
+    if (pendingFull || pendingCols.length > 0) {
+      events.push({ index, fullCard: pendingFull, cols: pendingCols, keys: eventKeys });
+    }
+  }
+
+  return {
+    events,
+    acked: ackedKeys.filter((k) => active.has(k)),
+  };
+}
+
 export function ballLabel(n: number): string {
   return `${COLUMNS[Math.floor((n - 1) / COLUMN_SIZE)] ?? "?"}${n}`;
 }
@@ -118,9 +175,7 @@ export function historyList(order: readonly number[]): string[] {
   return order.map((i) => ballLabel(i + 1)).reverse();
 }
 
-export function bestWorst(
-  chances: readonly { index: number; p: number; tie?: number }[],
-): {
+export function bestWorst(chances: readonly { index: number; p: number; tie?: number }[]): {
   best: { index: number; p: number; tie?: number };
   worst: { index: number; p: number; tie?: number };
 } | null {
