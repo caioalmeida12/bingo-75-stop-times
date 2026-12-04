@@ -1,6 +1,15 @@
 import type { ColumnLetter, VictoryRegime } from "../io/config";
 import { COLUMN_SIZE, COLUMNS, REQUIRED_PER_COLUMN, TOTAL_BALLS, combinations } from "./bingo";
 
+export interface FirstWin {
+  /** P(você bater estritamente antes de qualquer outro jogador na rodada) */
+  me: number;
+  /** P(você e pelo menos um outro baterem exatamente na mesma pedra) */
+  tie: number;
+  /** P(outro jogador bater estritamente antes de você na rodada) */
+  other: number;
+}
+
 export interface LiveResult {
   valid: boolean;
   error: string | null;
@@ -14,6 +23,8 @@ export interface LiveResult {
   otherWithin: number[];
   bothWithin: number[];
   nobodyWithin: number[];
+  /** Quem bate primeiro na rodada inteira (me + tie + other + nobodyWithin[fim] = 1) */
+  firstWin: FirstWin;
 }
 
 const EMPTY: LiveResult = {
@@ -26,6 +37,7 @@ const EMPTY: LiveResult = {
   otherWithin: [],
   bothWithin: [],
   nobodyWithin: [],
+  firstWin: { me: 0, tie: 0, other: 0 },
 };
 
 /** Bolas ainda não sorteadas por coluna. */
@@ -247,15 +259,32 @@ export function computeLive(
   const tMe = new Array<number>(remaining + 1).fill(0);
   const tOther = new Array<number>(remaining + 1).fill(0);
   const tBoth = new Array<number>(remaining + 1).fill(0);
+  const fMe = new Array<number>(remaining + 1).fill(0);
+  const fOther = new Array<number>(remaining + 1).fill(0);
+  const fTie = new Array<number>(remaining + 1).fill(0);
   const ks = [0, 0, 0, 0, 0];
   const pk = [0, 0, 0, 0, 0];
   const qk = [0, 0, 0, 0, 0];
   const [u0, u1, u2, u3, u4] = u as [number, number, number, number, number];
 
+  const s4 = 1;
+  const s3 = u4 + 1;
+  const s2 = (u3 + 1) * s3;
+  const s1 = (u2 + 1) * s2;
+  const s0 = (u1 + 1) * s1;
+  const strides = [s0, s1, s2, s3, s4] as const;
+  const totalStates = (u0 + 1) * s0;
+  const sMe = withOthers ? new Float64Array(totalStates) : null;
+  const sOther = withOthers ? new Float64Array(totalStates) : null;
+
   for (let k0 = 0; k0 <= u0; k0 += 1) {
+    const o0 = k0 * s0;
     for (let k1 = 0; k1 <= u1; k1 += 1) {
+      const o1 = o0 + k1 * s1;
       for (let k2 = 0; k2 <= u2; k2 += 1) {
+        const o2 = o1 + k2 * s2;
         for (let k3 = 0; k3 <= u3; k3 += 1) {
+          const o3 = o2 + k3 * s3;
           for (let k4 = 0; k4 <= u4; k4 += 1) {
             const m = k0 + k1 + k2 + k3 + k4;
             ks[0] = k0;
@@ -291,10 +320,28 @@ export function computeLive(
             const win = 1 - noneMine;
             tMe[m] = (tMe[m] ?? 0) + weight * win;
 
-            if (withOthers) {
+            if (withOthers && sMe && sOther) {
               const noOther = noRandom ** others;
               tOther[m] = (tOther[m] ?? 0) + weight * (1 - noOther);
               tBoth[m] = (tBoth[m] ?? 0) + weight * win * (1 - noOther);
+
+              const idx = o3 + k4;
+              sMe[idx] = noneMine;
+              sOther[idx] = noOther;
+              if (m > 0) {
+                for (let c = 0; c < 5; c += 1) {
+                  const kc = ks[c] ?? 0;
+                  if (kc > 0) {
+                    const prevIdx = idx - (strides[c] ?? 0);
+                    const dMe = Math.max(0, (sMe[prevIdx] ?? 0) - noneMine);
+                    const dOther = Math.max(0, (sOther[prevIdx] ?? 0) - noOther);
+                    const tw = weight * kc;
+                    fMe[m] = (fMe[m] ?? 0) + tw * dMe * noOther;
+                    fOther[m] = (fOther[m] ?? 0) + tw * noneMine * dOther;
+                    fTie[m] = (fTie[m] ?? 0) + tw * dMe * dOther;
+                  }
+                }
+              }
             }
           }
         }
@@ -317,6 +364,24 @@ export function computeLive(
     nobodyWithin.push(Math.max(0, 1 - me - other + both));
   }
 
+  let firstMe = winWithin[remaining] ?? 0;
+  let firstTie = 0;
+  let firstOther = 0;
+  if (withOthers && sMe) {
+    firstMe = Math.max(0, 1 - (sMe[0] ?? 1));
+    firstTie = 0;
+    firstOther = 0;
+    for (let m = 1; m <= remaining; m += 1) {
+      const denom = m * combinations(remaining, m);
+      firstMe += (fMe[m] ?? 0) / denom;
+      firstTie += (fTie[m] ?? 0) / denom;
+      firstOther += (fOther[m] ?? 0) / denom;
+    }
+    firstMe = Math.max(0, Math.min(1, firstMe));
+    firstTie = Math.max(0, Math.min(1, firstTie));
+    firstOther = Math.max(0, Math.min(1, firstOther));
+  }
+
   return {
     valid: true,
     error: null,
@@ -327,5 +392,6 @@ export function computeLive(
     otherWithin,
     bothWithin,
     nobodyWithin,
+    firstWin: { me: firstMe, tie: firstTie, other: firstOther },
   };
 }

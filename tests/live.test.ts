@@ -104,4 +104,35 @@ describe("probabilidade ao vivo", () => {
     expect(rAny.winWithin[0]).toBe(0);
     expect(rAny.otherWithin[0]).toBe(0);
   });
+
+  test("quem bate primeiro: soma 1 com ninguém e é simétrico para 1x1 sem bolas sorteadas", () => {
+    for (const regime of REGIMES) {
+      const r = computeLive(none(), [sampleCard()], regime, "B", 1);
+      const { me, tie, other } = r.firstWin;
+      expect(me).toBeCloseTo(other, 9);
+      expect(me + tie + other).toBeCloseTo(1, 9);
+      expect(me + tie / 2).toBeCloseTo(0.5, 9);
+    }
+  });
+
+  test("quem bate primeiro: com 9 rivais em cartela cheia sem bolas, soma 1 e me < other", () => {
+    const r = computeLive(none(), [sampleCard()], "full_card", "B", 9);
+    const { me, tie, other } = r.firstWin;
+    expect(me + tie + other).toBeCloseTo(1, 9);
+    expect(me).toBeLessThan(other);
+    // 1 contra 9: chance justa fica próxima de 10% (dividindo empates)
+    expect(me + tie / 2).toBeGreaterThan(0.08);
+    expect(me + tie / 2).toBeLessThan(0.12);
+  });
+
+  test("quem bate primeiro: quando você já bateu, me = 1 e other = 0", () => {
+    const drawn = none();
+    for (let i = 0; i < 5; i += 1) {
+      drawn[i] = true;
+    }
+    const r = computeLive(drawn, [sampleCard()], "specific_column", "B", 5);
+    expect(r.firstWin.me).toBeCloseTo(1, 9);
+    expect(r.firstWin.tie).toBeCloseTo(0, 9);
+    expect(r.firstWin.other).toBeCloseTo(0, 9);
+  });
 });

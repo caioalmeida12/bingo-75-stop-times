@@ -519,6 +519,7 @@ function clearResult(): void {
   $("bestCard").hidden = true;
   $("worstCard").hidden = true;
   $("paceCard").hidden = true;
+  $("firstWinCard").hidden = true;
   $("table").innerHTML = "";
   $("curve").innerHTML = "";
 }
@@ -859,6 +860,18 @@ function render(): void {
     : others === 0
       ? pct(1 - (me[mm] ?? 0))
       : "–";
+
+  const fwTotal = r.firstWin.me + r.firstWin.tie + r.firstWin.other;
+  const showFirstWin = totalMine > 0 && showOthers && fwTotal > 1e-9;
+  $("firstWinCard").hidden = !showFirstWin;
+  if (showFirstWin) {
+    $("fwMe").textContent = pct(r.firstWin.me);
+    $("fwTie").textContent = pct(r.firstWin.tie);
+    $("fwOther").textContent = pct(r.firstWin.other);
+    $("fwBarMe").style.width = `${(r.firstWin.me * 100).toFixed(2)}%`;
+    $("fwBarTie").style.width = `${(r.firstWin.tie * 100).toFixed(2)}%`;
+    $("fwBarOther").style.width = `${(r.firstWin.other * 100).toFixed(2)}%`;
+  }
 
   // melhor e pior cartela, separadamente (desempata pelo ritmo quando chance é 0%)
   const curves = cardCurves(

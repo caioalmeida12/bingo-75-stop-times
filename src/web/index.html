@@ -419,6 +419,35 @@ h1 { font-size: 1rem; font-weight: 700; margin: 0; letter-spacing: -.01em; white
 #bestVal { color: var(--hit-text); }
 #worstVal { color: var(--warn-text); }
 
+/* First-to-win card */
+.firstwin { display: flex; flex-direction: column; gap: 5px; }
+.fw-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.fw-sum { font-size: .68rem; color: var(--text-muted); font-weight: 600; }
+.fw-bar {
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--surface-muted);
+}
+.fw-seg { height: 100%; transition: width .2s ease; }
+.fw-me { background: var(--accent); }
+.fw-tie { background: var(--gold); }
+.fw-other { background: var(--danger); }
+.fw-vals {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: .78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.fw-vals b { font-size: .88rem; font-weight: 800; }
+.fw-me-txt b { color: var(--accent); }
+.fw-tie-txt b { color: var(--warn-text); }
+.fw-other-txt b { color: var(--danger); }
+
 /* Pace hero card */
 .pace {
   display: flex;
@@ -929,6 +958,23 @@ svg { width: 100%; flex: 1; min-height: 110px; }
       <div class="card"><div class="lbl">Você</div><div class="big" id="bigMe">–</div></div>
       <div class="card"><div class="lbl">Outro</div><div class="big" id="bigOther">–</div></div>
       <div class="card"><div class="lbl">Ninguém</div><div class="big" id="bigNobody">–</div></div>
+    </div>
+
+    <div class="card firstwin" id="firstWinCard" hidden>
+      <div class="fw-head">
+        <span class="lbl">Quem bate primeiro (rodada)</span>
+        <span class="fw-sum">soma 100%</span>
+      </div>
+      <div class="fw-bar" aria-hidden="true">
+        <div class="fw-seg fw-me" id="fwBarMe"></div>
+        <div class="fw-seg fw-tie" id="fwBarTie"></div>
+        <div class="fw-seg fw-other" id="fwBarOther"></div>
+      </div>
+      <div class="fw-vals">
+        <span class="fw-me-txt">Você <b id="fwMe">–</b></span>
+        <span class="fw-tie-txt">Empate <b id="fwTie">–</b></span>
+        <span class="fw-other-txt">Outro <b id="fwOther">–</b></span>
+      </div>
     </div>
 
     <div class="two">
