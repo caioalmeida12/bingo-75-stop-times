@@ -239,10 +239,21 @@ h1 { font-size: 1rem; font-weight: 700; margin: 0; letter-spacing: -.01em; white
   font-weight: 800;
   font-size: .82rem;
   letter-spacing: .06em;
-  padding: 3px 0;
+  padding: 4px 0;
   border-radius: 6px;
+  border: 1px solid var(--border-soft);
   background: var(--surface-2);
   color: var(--accent-text);
+  line-height: 1.1;
+}
+.h:hover { border-color: var(--border); }
+.h[data-claimed="1"] {
+  background: var(--miss-bg);
+  color: var(--miss-text);
+  border-color: transparent;
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  opacity: .72;
 }
 .ball {
   padding: 0;
@@ -708,6 +719,7 @@ svg { width: 100%; flex: 1; min-height: 110px; }
       <span><i class="legend-dot" style="background:var(--warn)"></i>Em outra sua</span>
       <span><i class="legend-dot" style="background:var(--gold)"></i>Falta 1</span>
       <span><i class="legend-dot" style="background:var(--miss-bg)"></i>Fora</span>
+      <span>· Toque em <b>B-I-N-G-O</b> para cortar letra já ganha</span>
     </p>
   </section>
 
@@ -797,7 +809,10 @@ svg { width: 100%; flex: 1; min-height: 110px; }
     <label>Cartela em foco <select id="focus"></select></label>
     <label>Cartelas dos outros <input id="others" type="number" inputmode="numeric" min="0" max="1000" value="10"></label>
     <label>Minhas sem cadastro <input id="unknown" type="number" inputmode="numeric" min="0" max="10000" value="0"></label>
-    <button id="installBtn" class="btn-primary" hidden>Instalar app</button>
+    <div class="row">
+      <button id="updateApp" class="btn-ghost" style="flex:1">↻ Atualizar versão do app</button>
+      <button id="installBtn" class="btn-primary" hidden>Instalar app</button>
+    </div>
     <div class="small">iPhone: use Compartilhar → Adicionar à Tela de Início.</div>
     <div class="small" id="offline">Verificando modo offline…</div>
     <button id="closeSettings" class="btn-primary">Fechar</button>

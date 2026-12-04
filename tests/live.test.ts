@@ -85,4 +85,23 @@ describe("probabilidade ao vivo", () => {
     card[5] = true; // 6 números na coluna B
     expect(computeLive(none(), [card], "full_card", "B").valid).toBe(false);
   });
+
+  test("letra cortada globalmente vale para suas cartelas e para as dos outros", () => {
+    const drawn = none();
+    for (let i = 0; i < 5; i += 1) {
+      drawn[i] = true; // B 1-5 saíram
+    }
+    const globalClaimed = [true, false, false, false, false];
+    const rSpec = computeLive(drawn, [sampleCard()], "specific_column", "B", 5, 0, globalClaimed);
+    expect(rSpec.valid).toBe(true);
+    expect(rSpec.othersValid).toBe(true);
+    expect(rSpec.winWithin[0]).toBe(0);
+    expect(rSpec.winWithin[10]).toBe(0);
+    expect(rSpec.otherWithin[10]).toBe(0);
+
+    const rAny = computeLive(drawn, [sampleCard()], "any_column_union", "B", 5, 0, globalClaimed);
+    expect(rAny.valid).toBe(true);
+    expect(rAny.winWithin[0]).toBe(0);
+    expect(rAny.otherWithin[0]).toBe(0);
+  });
 });

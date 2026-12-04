@@ -136,7 +136,8 @@ export function cardCurves(
  * cards[j][i]: o número i + 1 está na sua cartela cadastrada j (24 números).
  * others: cartelas dos outros jogadores (aleatórias, desconhecidas).
  * mineUnknown: cartelas suas sem cadastro (tratadas como aleatórias).
- * claimed[j][c]: a coluna c da cartela j já foi batida.
+ * claimed: letras já ganhas (boolean[5] global para todas as cartelas — suas e dos outros —
+ *   ou boolean[][5] por cartela para retrocompatibilidade).
  */
 export function computeLive(
   drawn: readonly boolean[],
@@ -145,7 +146,7 @@ export function computeLive(
   target: ColumnLetter,
   others = 0,
   mineUnknown = 0,
-  claimed: readonly (readonly boolean[])[] = [],
+  claimed: readonly boolean[] | readonly (readonly boolean[])[] = [],
 ): LiveResult {
   const u = undrawnPerColumn(drawn);
   const drawnCount = TOTAL_BALLS - u.reduce((a, b) => a + b, 0);
@@ -173,10 +174,19 @@ export function computeLive(
   const remaining = TOTAL_BALLS - drawnCount;
   const tIdx = COLUMNS.indexOf(target);
 
+  const isGlobalClaimed = claimed.length > 0 && typeof claimed[0] === "boolean";
+  const globalMask: boolean[] = isGlobalClaimed
+    ? COLUMNS.map((_, c) => (claimed as readonly boolean[])[c] === true)
+    : COLUMNS.map(() => false);
+  const maskForCard = (j: number): boolean[] =>
+    isGlobalClaimed
+      ? globalMask
+      : COLUMNS.map((_, c) => (claimed as readonly (readonly boolean[])[])[j]?.[c] === true);
+
   // Cartelas com as mesmas faltas e as mesmas colunas batidas são agrupadas.
   const groupMap = new Map<string, { need: number[]; mask: boolean[]; count: number }>();
   needs.forEach((need, j) => {
-    const mask = COLUMNS.map((_, c) => claimed[j]?.[c] === true);
+    const mask = maskForCard(j);
     const key = `${need.join(",")}|${mask.map((x) => (x ? 1 : 0)).join("")}`;
     const g = groupMap.get(key);
     if (g) {
@@ -225,7 +235,10 @@ export function computeLive(
     return 1 - none;
   };
 
-  const q0 = combine(Q.map((row) => row[0] ?? 0));
+  const q0 = combine(
+    Q.map((row) => row[0] ?? 0),
+    globalMask,
+  );
   const randomCards = others + mineUnknown;
   const othersValid = randomCards === 0 || 1 - q0 > 1e-12;
   const withOthers = others > 0 && othersValid;
@@ -270,7 +283,7 @@ export function computeLive(
               for (let c = 0; c < 5; c += 1) {
                 qk[c] = Q[c]?.[ks[c] ?? 0] ?? 0;
               }
-              noRandom = (1 - combine(qk)) / (1 - q0);
+              noRandom = (1 - combine(qk, globalMask)) / (1 - q0);
             }
             if (withUnknown) {
               noneMine *= noRandom ** mineUnknown;

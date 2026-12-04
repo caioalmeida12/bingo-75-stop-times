@@ -18,10 +18,12 @@ const REGIMES: readonly VictoryRegime[] = ["full_card", "specific_column", "any_
 const STORE = "bingo75:cards:v1";
 const STATE = "bingo75:state:v1";
 
+const noClaims = (): boolean[] => [false, false, false, false, false];
+
 const drawn: boolean[] = new Array<boolean>(75).fill(false);
 let order: number[] = [];
 let grids: CardGrid[] = [];
-let claimed: boolean[][] = [];
+let claimedCols: boolean[] = noClaims();
 let acked: number[] = [];
 let pending: number[] = [];
 let statuses: { index: number; status: CardStatus }[] = [];
@@ -46,7 +48,6 @@ const readInt = (id: string, min: number, max: number, fallback: number): number
   const v = Number.parseInt($<HTMLInputElement>(id).value, 10);
   return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
 };
-const noClaims = (): boolean[] => [false, false, false, false, false];
 
 /* ---------- armazenamento ---------- */
 
@@ -56,13 +57,6 @@ const isGrid = (g: unknown): g is CardGrid =>
   g.every(
     (col) => Array.isArray(col) && col.length === 5 && col.every((x) => typeof x === "string"),
   );
-
-function ensureClaimed(): void {
-  while (claimed.length < grids.length) {
-    claimed.push(noClaims());
-  }
-  claimed.length = grids.length;
-}
 
 function loadCards(): void {
   try {
@@ -95,7 +89,7 @@ function saveState(): void {
         regime,
         target,
         focus,
-        claimed,
+        claimedCols,
         acked,
         unknown: readInt("unknown", 0, 10000, 0),
         others: readInt("others", 0, 1000, 10),
@@ -131,12 +125,23 @@ function loadState(): void {
     if (typeof s.focus === "number") {
       focus = s.focus;
     }
-    if (Array.isArray(s.claimed)) {
-      claimed = s.claimed.map((x) =>
-        Array.isArray(x) && x.length === 5 && x.every((v) => typeof v === "boolean")
-          ? (x as boolean[])
-          : noClaims(),
-      );
+    if (
+      Array.isArray(s.claimedCols) &&
+      s.claimedCols.length === 5 &&
+      s.claimedCols.every((v) => typeof v === "boolean")
+    ) {
+      claimedCols = [...(s.claimedCols as boolean[])];
+    } else if (Array.isArray(s.claimed)) {
+      claimedCols = noClaims();
+      for (const row of s.claimed) {
+        if (Array.isArray(row)) {
+          for (let c = 0; c < 5; c += 1) {
+            if (row[c] === true) {
+              claimedCols[c] = true;
+            }
+          }
+        }
+      }
     }
     if (Array.isArray(s.acked)) {
       acked = s.acked.filter((x): x is number => typeof x === "number");
@@ -157,7 +162,6 @@ function loadState(): void {
 interface Reg {
   index: number;
   own: boolean[];
-  mask: boolean[];
 }
 
 function registered(): Reg[] {
@@ -165,7 +169,7 @@ function registered(): Reg[] {
   grids.forEach((g, index) => {
     const p = parseCard(g);
     if (p.complete) {
-      out.push({ index, own: ownership(p.numbers), mask: claimed[index] ?? noClaims() });
+      out.push({ index, own: ownership(p.numbers) });
     }
   });
   return out;
@@ -174,13 +178,27 @@ function registered(): Reg[] {
 /* ---------- bolas ---------- */
 
 const buttons: HTMLButtonElement[] = [];
+const colHeaders: HTMLButtonElement[] = [];
 const board = $("board");
+
+function toggleClaimedCol(c: number): void {
+  if (c < 0 || c >= 5) {
+    return;
+  }
+  claimedCols[c] = !claimedCols[c];
+  navigator.vibrate?.(8);
+  render();
+}
+
 LETTERS.forEach((letter, c) => {
   const col = document.createElement("div");
   col.className = "col";
-  const h = document.createElement("div");
+  const h = document.createElement("button");
+  h.type = "button";
   h.className = "h";
   h.textContent = letter;
+  h.onclick = () => toggleClaimedCol(c);
+  colHeaders[c] = h;
   col.append(h);
   for (let i = 0; i < 15; i += 1) {
     const idx = c * 15 + i;
@@ -238,9 +256,7 @@ $("reset").onclick = () => {
   drawn.fill(false);
   order = [];
   acked = [];
-  for (const row of claimed) {
-    row.fill(false);
-  }
+  claimedCols.fill(false);
   render();
 };
 
@@ -268,11 +284,9 @@ $("cardsView").onclick = (e) => {
   if (!el) {
     return;
   }
-  const [j, c] = (el.dataset.claim ?? "").split(",").map(Number);
-  const row = claimed[j ?? -1];
-  if (row && c !== undefined && c >= 0 && c < 5) {
-    row[c] = !row[c];
-    render();
+  const c = Number(el.dataset.claim);
+  if (Number.isInteger(c) && c >= 0 && c < 5) {
+    toggleClaimedCol(c);
   }
 };
 
@@ -402,7 +416,6 @@ function renderEditor(): void {
 function openCardsModal(autoCreate = false): void {
   if (autoCreate && grids.length === 0) {
     grids.push(emptyCard());
-    claimed.push(noClaims());
     editing = 0;
     saveCards();
   }
@@ -427,7 +440,6 @@ $<HTMLSelectElement>("cardSel").onchange = (e) => {
 };
 $("addCard").onclick = () => {
   grids.push(emptyCard());
-  claimed.push(noClaims());
   editing = grids.length - 1;
   saveCards();
   renderEditor();
@@ -435,7 +447,6 @@ $("addCard").onclick = () => {
 };
 $("removeCard").onclick = () => {
   grids.splice(editing, 1);
-  claimed.splice(editing, 1);
   acked = [];
   saveCards();
   renderEditor();
@@ -444,7 +455,6 @@ $("removeCard").onclick = () => {
 
 setupScanner((grid, low) => {
   grids.push(grid);
-  claimed.push(noClaims());
   lowCells.set(grid, low);
   editing = grids.length - 1;
   saveCards();
@@ -543,20 +553,21 @@ function renderOneAway(): void {
   const letterOneAway: string[] = [];
   const letterHits: string[] = [];
 
-  statuses.forEach(({ index, status }) => {
-    LETTERS.forEach((letter, column) => {
-      const manuallyClaimed = claimed[index]?.[column] === true;
+  for (const { index, status } of statuses) {
+    for (let column = 0; column < LETTERS.length; column += 1) {
+      if (claimedCols[column] === true) {
+        continue;
+      }
+      const letter = LETTERS[column] ?? "";
       const remaining = status.need[column] ?? 0;
 
-      if (manuallyClaimed) {
-        letterHits.push(`<b>${letter}</b> marcada como batida (cartela ${index + 1})`);
-      } else if (remaining === 0) {
+      if (remaining === 0) {
         letterHits.push(`<b>${letter}</b> bateu (cartela ${index + 1})`);
       } else if (remaining === 1) {
         letterOneAway.push(`<b>${letter}</b> (cartela ${index + 1})`);
       }
-    });
-  });
+    }
+  }
 
   const regimeOneAway = statuses
     .filter((s) => s.status.finishers.length > 0)
@@ -629,7 +640,6 @@ function renderCardsView(): void {
       .map((g, j) => {
         const st = byIndex.get(j);
         const pc = paceByIndex.get(j);
-        const mask = claimed[j] ?? [];
         const cells = cardCells(g, drawn, new Set(st?.finishers ?? []));
         const cls = st?.bingo ? "bingo" : st && st.finishers.length > 0 ? "one" : "";
         const title = !st
@@ -644,15 +654,15 @@ function renderCardsView(): void {
             ? `<span class="pbadge" data-tone="${pc.tone}">${fmtDelta(pc.delta)}</span>`
             : "";
         const head = LETTERS.map((letter, column) => {
-          const manuallyClaimed = mask[column] === true;
-          const automaticallyHit = st?.need[column] === 0;
+          const manuallyClaimed = claimedCols[column] === true;
+          const automaticallyHit = !manuallyClaimed && st?.need[column] === 0;
           const marked = manuallyClaimed || automaticallyHit;
           const description = manuallyClaimed
-            ? `${letter}: marcada manualmente como batida. Clique para desmarcar.`
+            ? `${letter}: prêmio desta letra já foi ganho (global). Clique para reabrir.`
             : automaticallyHit
-              ? `${letter}: todos os números da coluna já saíram. Clique para marcar manualmente.`
-              : `${letter}: clique se esta letra já foi batida por alguém.`;
-          return `<button class="hd" data-claim="${j},${column}" data-on="${manuallyClaimed ? 1 : 0}" data-hit="${automaticallyHit ? 1 : 0}" title="${description}" aria-label="${description}">${letter}${marked ? "✓" : ""}</button>`;
+              ? `${letter}: todos os números da coluna já saíram. Clique para cortar o prêmio desta letra.`
+              : `${letter}: clique para cortar esta letra quando alguém já tiver ganho.`;
+          return `<button class="hd" data-claim="${column}" data-on="${manuallyClaimed ? 1 : 0}" data-hit="${automaticallyHit ? 1 : 0}" title="${description}" aria-label="${description}">${letter}${marked ? "✓" : ""}</button>`;
         }).join("");
         const body = cells
           .flat()
@@ -668,7 +678,6 @@ function renderCardsView(): void {
 }
 
 function render(): void {
-  ensureClaimed();
   const reg = registered();
   const focusReg = syncFocus(reg);
   const unknown = readInt("unknown", 0, 10000, 0);
@@ -677,13 +686,25 @@ function render(): void {
   $("openCards").textContent =
     `Cartelas (${reg.length}${grids.length > reg.length ? `/${grids.length}` : ""})`;
 
+  colHeaders.forEach((h, c) => {
+    const isClaimed = claimedCols[c] === true;
+    const letter = LETTERS[c] ?? "";
+    h.dataset.claimed = isClaimed ? "1" : "0";
+    h.setAttribute("aria-pressed", String(isClaimed));
+    const desc = isClaimed
+      ? `${letter}: prêmio já ganho (cortado). Toque para reabrir.`
+      : `${letter}: toque para cortar esta letra quando o prêmio já tiver saído.`;
+    h.title = desc;
+    h.setAttribute("aria-label", desc);
+  });
+
   statuses = reg.map((x) => ({
     index: x.index,
-    status: cardStatus(x.own, drawn, regime, target, x.mask),
+    status: cardStatus(x.own, drawn, regime, target, claimedCols),
   }));
   paces = reg.map((x) => ({
     index: x.index,
-    pace: cardPace(x.own, drawn, regime, target, x.mask),
+    pace: cardPace(x.own, drawn, regime, target, claimedCols),
   }));
   const pw = pendingWinners(statuses, acked);
   pending = pw.pending;
@@ -714,7 +735,7 @@ function render(): void {
     target,
     others,
     unknown,
-    reg.map((x) => x.mask),
+    claimedCols,
   );
   $("status").textContent = `${r.drawn}/75`;
   $("err").textContent = r.error ?? "";
@@ -754,7 +775,7 @@ function render(): void {
   const curves = cardCurves(
     drawn,
     reg.map((x) => x.own),
-    reg.map((x) => x.mask),
+    reg.map(() => claimedCols),
     regime,
     target,
   );
@@ -853,7 +874,7 @@ function setupOffline(): void {
     return;
   }
   navigator.serviceWorker
-    .register("sw.js")
+    .register("sw.js", { updateViaCache: "none" })
     .then(() => navigator.serviceWorker.ready)
     .then(() => {
       el.textContent = "Pronto para uso offline.";
@@ -862,6 +883,33 @@ function setupOffline(): void {
       el.textContent = "Não foi possível ativar o modo offline.";
     });
 }
+
+$("updateApp").onclick = async () => {
+  const btn = $<HTMLButtonElement>("updateApp");
+  const status = $("offline");
+  btn.disabled = true;
+  status.textContent = "Verificando versão mais nova no servidor…";
+  try {
+    // HEAD não é interceptado pelo Service Worker (que só faz cache de GET), garantindo checagem real no servidor.
+    const res = await fetch(`index.html?t=${Date.now()}`, { method: "HEAD", cache: "no-store" });
+    if (!res.ok) {
+      throw new Error("HTTP");
+    }
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith("bingo75-")).map((k) => caches.delete(k)));
+    }
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    status.textContent = "Atualizando para a versão mais nova…";
+    window.location.reload();
+  } catch {
+    status.textContent = "Sem conexão com o servidor. Versão local mantida.";
+    btn.disabled = false;
+  }
+};
 
 type WakeNavigator = Navigator & { wakeLock?: { request(type: "screen"): Promise<unknown> } };
 

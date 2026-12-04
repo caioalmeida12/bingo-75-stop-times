@@ -1,4 +1,4 @@
-const CACHE = "bingo75-mx9lbocr";
+const CACHE = "bingo75-mx9m26jo";
 const OCR_CACHE = "ocr-v1";
 const FILES = [
   "./",
