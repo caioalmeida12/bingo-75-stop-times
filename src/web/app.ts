@@ -1,5 +1,6 @@
 import { type CardGrid, emptyCard, ownership, parseCard } from "../core/cards";
 import { cardCurves, computeLive } from "../core/live";
+import { type CardPace, bestPace, cardPace } from "../core/pace";
 import {
   type CardStatus,
   bestWorst,
@@ -24,6 +25,7 @@ let claimed: boolean[][] = [];
 let acked: number[] = [];
 let pending: number[] = [];
 let statuses: { index: number; status: CardStatus }[] = [];
+let paces: { index: number; pace: CardPace }[] = [];
 let focus = 0;
 let editing = 0;
 let regime: VictoryRegime = "full_card";
@@ -35,6 +37,11 @@ const lowCells = new WeakMap<CardGrid, boolean[][]>();
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pct = (x: number): string => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
+const dec = (x: number): string => x.toFixed(1).replace(".", ",");
+const fmtDelta = (x: number): string => {
+  const rounded = Math.abs(x) < 0.05 ? 0 : x;
+  return `${rounded > 0 ? "+" : rounded < 0 ? "−" : ""}${dec(Math.abs(rounded))}`;
+};
 const readInt = (id: string, min: number, max: number, fallback: number): number => {
   const v = Number.parseInt($<HTMLInputElement>(id).value, 10);
   return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
@@ -287,11 +294,24 @@ $<HTMLSelectElement>("focus").onchange = (e) => {
 $("unknown").oninput = render;
 $("others").oninput = render;
 $("horizon").oninput = render;
+$("horizonPresets").onclick = (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-h]");
+  if (!btn?.dataset.h) {
+    return;
+  }
+  $<HTMLInputElement>("horizon").value = btn.dataset.h;
+  render();
+};
 $("openSettings").onclick = () => {
   $("settingsModal").hidden = false;
 };
 $("closeSettings").onclick = () => {
   $("settingsModal").hidden = true;
+};
+$("settingsModal").onclick = (e) => {
+  if (e.target === $("settingsModal")) {
+    $("settingsModal").hidden = true;
+  }
 };
 
 /* ---------- editor de cartelas ---------- */
@@ -379,13 +399,27 @@ function renderEditor(): void {
   updateEditorStatus();
 }
 
-$("openCards").onclick = () => {
+function openCardsModal(autoCreate = false): void {
+  if (autoCreate && grids.length === 0) {
+    grids.push(emptyCard());
+    claimed.push(noClaims());
+    editing = 0;
+    saveCards();
+  }
   $("modal").hidden = false;
   renderEditor();
-};
+}
+$("openCards").onclick = () => openCardsModal(false);
+$("ctaAddCard").onclick = () => openCardsModal(true);
 $("closeCards").onclick = () => {
   $("modal").hidden = true;
   render();
+};
+$("modal").onclick = (e) => {
+  if (e.target === $("modal")) {
+    $("modal").hidden = true;
+    render();
+  }
 };
 $<HTMLSelectElement>("cardSel").onchange = (e) => {
   editing = Number.parseInt((e.target as HTMLSelectElement).value, 10) || 0;
@@ -462,6 +496,7 @@ function clearResult(): void {
   }
   $("bestCard").hidden = true;
   $("worstCard").hidden = true;
+  $("paceCard").hidden = true;
   $("table").innerHTML = "";
   $("curve").innerHTML = "";
 }
@@ -525,10 +560,7 @@ function renderOneAway(): void {
 
   const regimeOneAway = statuses
     .filter((s) => s.status.finishers.length > 0)
-    .map(
-      (s) =>
-        `<b>${s.status.finishers.join(" ou ")}</b> (cartela ${s.index + 1})`,
-    );
+    .map((s) => `<b>${s.status.finishers.join(" ou ")}</b> (cartela ${s.index + 1})`);
 
   const sections: string[] = [];
   if (letterOneAway.length > 0) {
@@ -553,15 +585,50 @@ function renderHistory(): void {
     : '<span class="small">Nenhuma bola ainda</span>';
 }
 
+function renderPace(): void {
+  const card = $("paceCard");
+  const top = bestPace(paces);
+  if (!top) {
+    card.hidden = true;
+    return;
+  }
+  const { index, pace } = top;
+  card.hidden = false;
+  card.dataset.tone = pace.tone;
+  const prefix = paces.length > 1 ? `Cartela ${index + 1}: ` : "";
+  $("paceLabel").textContent = `${prefix}${pace.label}`;
+  $("paceDelta").textContent =
+    pace.drawn === 0 || pace.dead ? "" : `${fmtDelta(pace.delta)} vs média`;
+  $("paceDot").style.left = `${(pace.percentile * 100).toFixed(1)}%`;
+
+  if (pace.dead) {
+    $("paceSub").textContent = "Coluna alvo já marcada como batida.";
+  } else if (pace.drawn === 0) {
+    $("paceSub").textContent = "Marque a 1ª bola para comparar com a média esperada.";
+  } else {
+    const rank = Math.round(pace.percentile * 100);
+    if (pace.unit === "hits") {
+      const plural = pace.actual === 1 ? "acerto" : "acertos";
+      $("paceSub").textContent =
+        `${pace.actual} ${plural} · média ${dec(pace.expected)} · melhor que ${rank}%`;
+    } else {
+      const plural = pace.actual === 1 ? "falta 1" : `faltam ${pace.actual}`;
+      $("paceSub").textContent = `${plural} · média ${dec(pace.expected)} · melhor que ${rank}%`;
+    }
+  }
+}
+
 function renderCardsView(): void {
   if (view !== "cards") {
     return;
   }
   const byIndex = new Map(statuses.map((s) => [s.index, s.status]));
+  const paceByIndex = new Map(paces.map((p) => [p.index, p.pace]));
   $("cardsView").innerHTML =
     grids
       .map((g, j) => {
         const st = byIndex.get(j);
+        const pc = paceByIndex.get(j);
         const mask = claimed[j] ?? [];
         const cells = cardCells(g, drawn, new Set(st?.finishers ?? []));
         const cls = st?.bingo ? "bingo" : st && st.finishers.length > 0 ? "one" : "";
@@ -572,6 +639,10 @@ function renderCardsView(): void {
             : st.bingo
               ? "BATEU!"
               : `faltam ${st.count}`;
+        const badge =
+          pc && pc.drawn > 0 && !pc.dead
+            ? `<span class="pbadge" data-tone="${pc.tone}">${fmtDelta(pc.delta)}</span>`
+            : "";
         const head = LETTERS.map((letter, column) => {
           const manuallyClaimed = mask[column] === true;
           const automaticallyHit = st?.need[column] === 0;
@@ -590,7 +661,7 @@ function renderCardsView(): void {
               `<div class="cell" data-s="${cell.state}">${cell.state === "free" ? "★" : (cell.n ?? "")}</div>`,
           )
           .join("");
-        return `<div class="mini ${cls}"><div class="mt"><b>Cartela ${j + 1}</b> · ${title}</div><div class="mg">${head}${body}</div></div>`;
+        return `<div class="mini ${cls}"><div class="mt"><b>Cartela ${j + 1}</b> · ${title}${badge}</div><div class="mg">${head}${body}</div></div>`;
       })
       .join("") ||
     '<div class="small">Nenhuma cartela cadastrada. Use o botão “Cartelas” no topo.</div>';
@@ -610,6 +681,10 @@ function render(): void {
     index: x.index,
     status: cardStatus(x.own, drawn, regime, target, x.mask),
   }));
+  paces = reg.map((x) => ({
+    index: x.index,
+    pace: cardPace(x.own, drawn, regime, target, x.mask),
+  }));
   const pw = pendingWinners(statuses, acked);
   pending = pw.pending;
   acked = pw.acked;
@@ -628,6 +703,7 @@ function render(): void {
 
   renderAlert();
   renderOneAway();
+  renderPace();
   renderHistory();
   renderCardsView();
 
@@ -640,8 +716,9 @@ function render(): void {
     unknown,
     reg.map((x) => x.mask),
   );
-  $("status").textContent = `Sorteadas: ${r.drawn}`;
+  $("status").textContent = `${r.drawn}/75`;
   $("err").textContent = r.error ?? "";
+  $("emptyCta").hidden = totalMine > 0;
 
   if (!r.valid) {
     clearResult();
@@ -656,6 +733,9 @@ function render(): void {
   }
 
   const m = readInt("horizon", 1, 75, 1);
+  for (const btn of $("horizonPresets").querySelectorAll<HTMLButtonElement>("button[data-h]")) {
+    btn.dataset.active = Number(btn.dataset.h) === m ? "1" : "0";
+  }
   const mm = Math.min(m, last);
   const showOthers = others > 0 && r.othersValid;
   const me = r.winWithin;
@@ -670,7 +750,7 @@ function render(): void {
       ? pct(1 - (me[mm] ?? 0))
       : "–";
 
-  // melhor e pior cartela, separadamente
+  // melhor e pior cartela, separadamente (desempata pelo ritmo quando chance é 0%)
   const curves = cardCurves(
     drawn,
     reg.map((x) => x.own),
@@ -678,15 +758,29 @@ function render(): void {
     regime,
     target,
   );
-  const bw = bestWorst(reg.map((x, j) => ({ index: x.index, p: curves[j]?.[mm] ?? 0 })));
+  const paceByIndex = new Map(paces.map((p) => [p.index, p.pace]));
+  const bw = bestWorst(
+    reg.map((x, j) => ({
+      index: x.index,
+      p: curves[j]?.[mm] ?? 0,
+      tie: paceByIndex.get(x.index)?.percentile ?? 0,
+    })),
+  );
   $("bestCard").hidden = !bw;
   $("worstCard").hidden = !bw || reg.length < 2;
   if (bw) {
+    const fmtCardVal = (entry: { index: number; p: number }): string => {
+      const pc = paceByIndex.get(entry.index);
+      if (entry.p === 0 && pc && pc.drawn > 0 && !pc.dead) {
+        return `${fmtDelta(pc.delta)} vs média`;
+      }
+      return pct(entry.p);
+    };
     $("bestLbl").textContent =
       reg.length < 2 ? `Cartela ${bw.best.index + 1}` : `Melhor (cartela ${bw.best.index + 1})`;
-    $("bestVal").textContent = pct(bw.best.p);
+    $("bestVal").textContent = fmtCardVal(bw.best);
     $("worstLbl").textContent = `Pior (cartela ${bw.worst.index + 1})`;
-    $("worstVal").textContent = pct(bw.worst.p);
+    $("worstVal").textContent = fmtCardVal(bw.worst);
   }
 
   $("sub").textContent =
@@ -700,9 +794,7 @@ function render(): void {
   $("note").textContent =
     (others > 0 || unknown > 0) && !r.othersValid
       ? "Com essas bolas, alguma cartela sem cadastro já teria ganhado. Não há cálculo para elas."
-      : totalMine === 0
-        ? "Cadastre uma cartela em “Cartelas” ou informe cartelas sem cadastro em “Ajustes”."
-        : "";
+      : "";
 
   const ranked = [...statuses]
     .filter((s) => !s.status.dead)

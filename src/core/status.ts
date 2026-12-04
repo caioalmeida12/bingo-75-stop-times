@@ -119,8 +119,11 @@ export function historyList(order: readonly number[]): string[] {
 }
 
 export function bestWorst(
-  chances: readonly { index: number; p: number }[],
-): { best: { index: number; p: number }; worst: { index: number; p: number } } | null {
+  chances: readonly { index: number; p: number; tie?: number }[],
+): {
+  best: { index: number; p: number; tie?: number };
+  worst: { index: number; p: number; tie?: number };
+} | null {
   const first = chances[0];
   if (!first) {
     return null;
@@ -128,10 +131,13 @@ export function bestWorst(
   let best = first;
   let worst = first;
   for (const c of chances) {
-    if (c.p > best.p) {
+    const cTie = c.tie ?? 0;
+    const bestTie = best.tie ?? 0;
+    const worstTie = worst.tie ?? 0;
+    if (c.p > best.p || (c.p === best.p && cTie > bestTie)) {
       best = c;
     }
-    if (c.p < worst.p) {
+    if (c.p < worst.p || (c.p === worst.p && cTie < worstTie)) {
       worst = c;
     }
   }
