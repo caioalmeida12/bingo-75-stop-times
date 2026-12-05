@@ -146,6 +146,7 @@ label { font-size: .85rem; color: var(--text-muted); display: inline-flex; align
 
 /* Header */
 .top {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -614,6 +615,7 @@ svg { width: 100%; flex: 1; min-height: 110px; }
 
 /* Bottom quick-entry bar */
 .bar {
+  flex: none;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -1006,7 +1008,6 @@ svg { width: 100%; flex: 1; min-height: 110px; }
   <input id="quick" type="text" inputmode="numeric" enterkeyhint="done" maxlength="2" placeholder="Bola (1–75)">
   <button id="quickGo" class="btn-primary">OK</button>
   <button id="undo" class="btn-ghost">Desfazer</button>
-  <button id="reset" class="btn-danger">Zerar</button>
 </footer>
 
 <div id="settingsModal" class="modal" hidden>
@@ -1027,6 +1028,7 @@ svg { width: 100%; flex: 1; min-height: 110px; }
     <label>Cartela em foco <select id="focus"></select></label>
     <label>Cartelas dos outros <input id="others" type="number" inputmode="numeric" min="0" max="1000" value="10"></label>
     <label>Minhas sem cadastro <input id="unknown" type="number" inputmode="numeric" min="0" max="10000" value="0"></label>
+    <button id="reset" class="btn-danger">Zerar bolas sorteadas</button>
     <div class="row">
       <button id="updateApp" class="btn-ghost" style="flex:1">↻ Atualizar versão do app</button>
       <button id="installBtn" class="btn-primary" hidden>Instalar app</button>

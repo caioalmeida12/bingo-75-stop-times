@@ -258,6 +258,7 @@ $("reset").onclick = () => {
   order = [];
   ackedWinKeys = [];
   claimedCols.fill(false);
+  $("settingsModal").hidden = true;
   render();
 };
 
