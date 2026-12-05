@@ -32,9 +32,21 @@ export function boxDownscale(
 }
 
 /** 1 = tinta, 0 = fundo. */
-export function inkMask(gray: Uint8Array, w: number, h: number): Uint8Array {
+export function inkMask(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+  factor = 0.85,
+  radiusDiv = 50,
+): Uint8Array {
   const g = ensureLightBackground(gray);
-  const bin = adaptiveBinarize(g, w, h, Math.max(6, Math.round(Math.max(w, h) / 50)), 0.85);
+  const bin = adaptiveBinarize(
+    g,
+    w,
+    h,
+    Math.max(4, Math.round(Math.max(w, h) / radiusDiv)),
+    factor,
+  );
   return bin.map((v) => (v === 0 ? 1 : 0));
 }
 
@@ -158,7 +170,7 @@ export interface Peak {
 }
 
 /** Picos do perfil: um por linha da grade (posição = centro de massa). */
-export function findPeaks(profile: ArrayLike<number>, half = 2): Peak[] {
+export function findPeaks(profile: ArrayLike<number>, half = 2, minFrac = 0.2): Peak[] {
   const n = profile.length;
   const smooth = new Float64Array(n);
   for (let i = 0; i < n; i += 1) {
@@ -195,15 +207,19 @@ export function findPeaks(profile: ArrayLike<number>, half = 2): Peak[] {
     peaks.push({ pos: wsum > 0 ? psum / wsum : i, strength: si });
   }
   const max = Math.max(0, ...peaks.map((p) => p.strength));
-  return peaks.filter((p) => p.strength >= 0.2 * max);
+  return peaks.filter((p) => p.strength >= minFrac * max);
 }
-
 
 /**
  * Escolhe `n` linhas igualmente espaçadas (primeira e última obrigatórias; no máximo
  * uma intermediária pode faltar). Devolve as posições, ou null.
  */
-export function bestLattice(peaks: readonly Peak[], n: number, span: number): number[] | null {
+export function bestLattice(
+  peaks: readonly Peak[],
+  n: number,
+  span: number,
+  preferHigherPos = false,
+): number[] | null {
   if (n < 2 || peaks.length < n - 1) {
     return null;
   }
@@ -211,9 +227,10 @@ export function bestLattice(peaks: readonly Peak[], n: number, span: number): nu
   const sorted = [...peaks].sort((a, b) => a.pos - b.pos);
 
   let best: number[] | null = null;
-  let bestError = Infinity;
-  let bestMissing = Infinity;
-  let bestStrength = -Infinity;
+  let bestError = Number.POSITIVE_INFINITY;
+  let bestMissing = Number.POSITIVE_INFINITY;
+  let bestStrength = Number.NEGATIVE_INFINITY;
+  let bestStart = Number.NEGATIVE_INFINITY;
 
   for (let i = 0; i < sorted.length; i += 1) {
     for (let j = i + 1; j < sorted.length; j += 1) {
@@ -267,18 +284,25 @@ export function bestLattice(peaks: readonly Peak[], n: number, span: number): nu
 
       found.push(b.pos);
 
-      // Primeiro prioriza o alinhamento; depois, menos linhas ausentes
-      // e, por último, a força dos traços.
+      // Prioriza menos linhas ausentes e melhor alinhamento; em empate de linhas horizontais,
+      // prefere a grade mais abaixo (evita engolir o cabeçalho B-I-N-G-O).
+      const tieErr = Math.abs(error - bestError) <= 0.015;
       const better =
-        error < bestError - 1e-9 ||
-        (Math.abs(error - bestError) <= 1e-9 &&
-          (missing < bestMissing ||
-            (missing === bestMissing && strength > bestStrength)));
+        missing < bestMissing ||
+        (missing === bestMissing &&
+          (error < bestError - 0.015 ||
+            (tieErr &&
+              (preferHigherPos
+                ? a.pos > bestStart + 1 ||
+                  (Math.abs(a.pos - bestStart) <= 1 && strength > bestStrength)
+                : error < bestError - 1e-9 ||
+                  (Math.abs(error - bestError) <= 1e-9 && strength > bestStrength)))));
 
       if (better) {
         bestError = error;
         bestMissing = missing;
         bestStrength = strength;
+        bestStart = a.pos;
         best = found;
       }
     }
@@ -287,11 +311,78 @@ export function bestLattice(peaks: readonly Peak[], n: number, span: number): nu
   return best;
 }
 
-
 export interface GridDetection {
   quad: Quad;
   /** inclinação corrigida, em graus */
   angle: number;
+}
+
+interface DetectPass {
+  factor: number;
+  radiusDiv: number;
+  minRunH: number;
+  minRunV: number;
+  maxGap: number;
+  minPeakFrac: number;
+}
+
+const DETECT_PASSES: readonly DetectPass[] = [
+  // Passo 1: linhas bem marcadas (cartelas de alto contraste)
+  { factor: 0.85, radiusDiv: 50, minRunH: 0.3, minRunV: 0.3, maxGap: 1, minPeakFrac: 0.2 },
+  // Passo 2: linhas internas claras/finas (ex.: cartelas coloridas com grade cinza claro)
+  { factor: 0.94, radiusDiv: 80, minRunH: 0.2, minRunV: 0.2, maxGap: 3, minPeakFrac: 0.08 },
+  // Passo 3: divisórias tracejadas/interrompidas por coluna (ex.: cartelas vintage)
+  { factor: 0.88, radiusDiv: 55, minRunH: 0.08, minRunV: 0.25, maxGap: 2, minPeakFrac: 0.14 },
+];
+
+function tryDetect(
+  small: Uint8Array,
+  sw: number,
+  sh: number,
+  w: number,
+  h: number,
+  pass: DetectPass,
+): GridDetection | null {
+  const mask = inkMask(small, sw, sh, pass.factor, pass.radiusDiv);
+  const angle = findSkew(mask, sw, sh);
+  const rot = rotateMask(mask, sw, sh, angle);
+
+  const rows = bestLattice(
+    findPeaks(runProfile(rot, sw, sh, "h", pass.minRunH * sw, pass.maxGap), 2, pass.minPeakFrac),
+    6,
+    sh,
+    true,
+  );
+  const cols = bestLattice(
+    findPeaks(runProfile(rot, sw, sh, "v", pass.minRunV * sh, pass.maxGap), 2, pass.minPeakFrac),
+    6,
+    sw,
+    false,
+  );
+  if (!rows || !cols) {
+    return null;
+  }
+  const x0 = cols[0] ?? 0;
+  const x1 = cols[5] ?? 0;
+  const y0 = rows[0] ?? 0;
+  const y1 = rows[5] ?? 0;
+  const bw = x1 - x0;
+  const bh = y1 - y0;
+  if (bw < 0.25 * sw || bh < 0.25 * sh) {
+    return null;
+  }
+  const aspect = bw / bh;
+  if (aspect < 0.5 || aspect > 1.8) {
+    return null;
+  }
+  const back = (x: number, y: number): Point => {
+    const p = unrotate({ x, y }, sw, sh, angle);
+    return { x: p.x * (w / sw), y: p.y * (h / sh) };
+  };
+  return {
+    quad: [back(x0, y0), back(x1, y0), back(x1, y1), back(x0, y1)],
+    angle,
+  };
 }
 
 /** Procura a grade 5x5 da cartela (6 linhas x 6 colunas). Devolve os 4 cantos na imagem original. */
@@ -303,28 +394,12 @@ export function detectGrid(gray: Uint8Array, w: number, h: number): GridDetectio
   const sw = Math.max(1, Math.round(w * f));
   const sh = Math.max(1, Math.round(h * f));
   const small = f < 1 ? boxDownscale(gray, w, h, sw, sh) : gray;
-  const mask = inkMask(small, sw, sh);
-  const angle = findSkew(mask, sw, sh);
-  const rot = rotateMask(mask, sw, sh, angle);
 
-  const rows = bestLattice(findPeaks(runProfile(rot, sw, sh, "h", 0.3 * sw)), 6, sh);
-  const cols = bestLattice(findPeaks(runProfile(rot, sw, sh, "v", 0.3 * sh)), 6, sw);
-  if (!rows || !cols) {
-    return null;
+  for (const pass of DETECT_PASSES) {
+    const found = tryDetect(small, sw, sh, w, h, pass);
+    if (found) {
+      return found;
+    }
   }
-  const x0 = cols[0] ?? 0;
-  const x1 = cols[5] ?? 0;
-  const y0 = rows[0] ?? 0;
-  const y1 = rows[5] ?? 0;
-  if (x1 - x0 < 0.25 * sw || y1 - y0 < 0.25 * sh) {
-    return null;
-  }
-  const back = (x: number, y: number): Point => {
-    const p = unrotate({ x, y }, sw, sh, angle);
-    return { x: p.x * (w / sw), y: p.y * (h / sh) };
-  };
-  return {
-    quad: [back(x0, y0), back(x1, y0), back(x1, y1), back(x0, y1)],
-    angle,
-  };
+  return null;
 }

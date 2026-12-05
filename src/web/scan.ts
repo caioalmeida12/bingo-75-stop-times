@@ -162,11 +162,108 @@ function draw(): void {
   g.stroke();
 
   g.fillStyle = "#facc15";
-  for (const p of quad) {
+  quad.forEach((p, i) => {
+    const active = drag?.kind === "corner" && drag.i === i;
     g.beginPath();
-    g.arc(p.x, p.y, view.width / 42, 0, Math.PI * 2);
+    g.arc(p.x, p.y, view.width / (active ? 34 : 42), 0, Math.PI * 2);
     g.fill();
+    if (active) {
+      g.lineWidth = lw;
+      g.strokeStyle = "#0f172a";
+      g.stroke();
+    }
+  });
+
+  if (drag?.kind === "corner") {
+    drawLoupe(g, image, quad, drag.i);
   }
+}
+
+/** Lupa circular 2.6x posicionada no topo oposto ao dedo para ajuste fino do canto. */
+function drawLoupe(
+  g: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  q: Quad,
+  cornerIdx: number,
+): void {
+  const p = q[cornerIdx];
+  if (!p) {
+    return;
+  }
+  const W = src.width;
+  const H = src.height;
+  const radius = clamp(Math.round(Math.min(W, H) * 0.17), 56, 150);
+  const pad = Math.max(10, Math.round(radius * 0.18));
+  const cx = p.x < W / 2 ? W - radius - pad : radius + pad;
+  const cy = radius + pad;
+  const zoom = 2.6;
+  const lw = Math.max(2, W / 300);
+
+  g.save();
+  g.shadowColor = "rgba(0, 0, 0, 0.45)";
+  g.shadowBlur = Math.max(8, radius * 0.18);
+  g.beginPath();
+  g.arc(cx, cy, radius, 0, Math.PI * 2);
+  g.fillStyle = "#0f172a";
+  g.fill();
+  g.restore();
+
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, radius, 0, Math.PI * 2);
+  g.clip();
+
+  g.fillStyle = "#0f172a";
+  g.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+
+  // Desenha a imagem ampliada centralizada em `p`
+  g.drawImage(src, cx - p.x * zoom, cy - p.y * zoom, W * zoom, H * zoom);
+
+  // Projeta as duas arestas adjacentes ao canto arrastado dentro da lupa
+  const prev = q[(cornerIdx + 3) % 4];
+  const next = q[(cornerIdx + 1) % 4];
+  if (prev && next) {
+    g.strokeStyle = "#facc15";
+    g.lineWidth = Math.max(2, lw * 1.1);
+    g.beginPath();
+    g.moveTo(cx + (prev.x - p.x) * zoom, cy + (prev.y - p.y) * zoom);
+    g.lineTo(cx, cy);
+    g.lineTo(cx + (next.x - p.x) * zoom, cy + (next.y - p.y) * zoom);
+    g.stroke();
+  }
+
+  // Mira central de alta visibilidade
+  const arm = Math.max(10, Math.round(radius * 0.22));
+  g.strokeStyle = "rgba(15, 23, 42, 0.85)";
+  g.lineWidth = Math.max(3, lw * 1.4);
+  g.beginPath();
+  g.moveTo(cx - arm, cy);
+  g.lineTo(cx + arm, cy);
+  g.moveTo(cx, cy - arm);
+  g.lineTo(cx, cy + arm);
+  g.stroke();
+
+  g.strokeStyle = "#facc15";
+  g.lineWidth = Math.max(1.5, lw * 0.7);
+  g.beginPath();
+  g.moveTo(cx - arm, cy);
+  g.lineTo(cx + arm, cy);
+  g.moveTo(cx, cy - arm);
+  g.lineTo(cx, cy + arm);
+  g.stroke();
+  g.restore();
+
+  // Aro externo da lupa
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, radius, 0, Math.PI * 2);
+  g.strokeStyle = "#0f172a";
+  g.lineWidth = Math.max(4, lw * 2);
+  g.stroke();
+  g.strokeStyle = "#facc15";
+  g.lineWidth = Math.max(2, lw);
+  g.stroke();
+  g.restore();
 }
 
 function pointer(e: PointerEvent): Point {
@@ -203,6 +300,7 @@ function setupCanvas(): void {
       return;
     }
     view.setPointerCapture(e.pointerId);
+    draw();
   };
   view.onpointermove = (e) => {
     if (!drag || !image) {
@@ -229,7 +327,11 @@ function setupCanvas(): void {
     draw();
   };
   const end = () => {
+    if (!drag) {
+      return;
+    }
     drag = null;
+    draw();
   };
   view.onpointerup = end;
   view.onpointercancel = end;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bestLattice, detectGrid, findPeaks, runProfile } from "../src/core/grid";
+import { loadPngGray } from "./png";
 
 const W = 320;
 const H = 340;
@@ -69,6 +70,75 @@ describe("detecção da grade", () => {
   test("imagem em branco não detecta nada", () => {
     expect(detectGrid(new Uint8Array(W * H).fill(255), W, H)).toBeNull();
   });
+
+  test("grade com linhas internas claras (baixo contraste) e moldura grossa escura", () => {
+    const img = new Uint8Array(W * H).fill(250);
+    // Moldura externa grossa simulando cartela colorida (ex.: verde)
+    for (let y = 40; y <= 295; y += 1) {
+      for (let x = 45; x <= 275; x += 1) {
+        if (y < 78 || y > 282 || x < 58 || x > 262) {
+          img[y * W + x] = 110;
+        }
+      }
+    }
+    // Linhas internas bem claras (~10% mais escuras que o papel branco)
+    for (const y of YS) {
+      for (let x = 58; x <= 262; x += 1) {
+        img[y * W + x] = 225;
+      }
+    }
+    for (const x of XS) {
+      for (let y = 78; y <= 282; y += 1) {
+        img[y * W + x] = 225;
+      }
+    }
+    const r = detectGrid(img, W, H);
+    expect(r).not.toBeNull();
+    expect(Math.abs((r?.quad[0]?.x ?? 0) - 60)).toBeLessThan(6);
+    expect(Math.abs((r?.quad[0]?.y ?? 0) - 80)).toBeLessThan(6);
+    expect(Math.abs((r?.quad[2]?.x ?? 0) - 260)).toBeLessThan(6);
+    expect(Math.abs((r?.quad[2]?.y ?? 0) - 280)).toBeLessThan(6);
+  });
+});
+
+describe("detecção em imagens reais de cartelas", () => {
+  const cases = [
+    {
+      name: "bingo-card-1.png",
+      tl: { x: 15, y: 124 },
+      br: { x: 344, y: 521 },
+      tol: 10,
+    },
+    {
+      name: "bingo-card-2.png",
+      tl: { x: 17, y: 126 },
+      br: { x: 355, y: 455 },
+      tol: 10,
+    },
+    {
+      name: "bingo-card-bw.png",
+      tl: { x: 13, y: 99 },
+      br: { x: 350, y: 513 },
+      tol: 10,
+    },
+  ] as const;
+
+  for (const c of cases) {
+    test(`detecta os 4 cantos da grade 5x5 em ${c.name}`, () => {
+      const { gray, w, h } = loadPngGray(`tests/fixtures/cards/${c.name}`);
+      const r = detectGrid(gray, w, h);
+      expect(r).not.toBeNull();
+      const [tl, tr, br, bl] = r?.quad ?? [];
+      expect(Math.abs((tl?.x ?? 0) - c.tl.x)).toBeLessThan(c.tol);
+      expect(Math.abs((tl?.y ?? 0) - c.tl.y)).toBeLessThan(c.tol);
+      expect(Math.abs((tr?.x ?? 0) - c.br.x)).toBeLessThan(c.tol);
+      expect(Math.abs((tr?.y ?? 0) - c.tl.y)).toBeLessThan(c.tol);
+      expect(Math.abs((br?.x ?? 0) - c.br.x)).toBeLessThan(c.tol);
+      expect(Math.abs((br?.y ?? 0) - c.br.y)).toBeLessThan(c.tol);
+      expect(Math.abs((bl?.x ?? 0) - c.tl.x)).toBeLessThan(c.tol);
+      expect(Math.abs((bl?.y ?? 0) - c.br.y)).toBeLessThan(c.tol);
+    });
+  }
 });
 
 describe("perfil e picos", () => {
