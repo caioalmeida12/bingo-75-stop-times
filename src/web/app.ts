@@ -1,4 +1,11 @@
-import { type CardGrid, emptyCard, ownership, parseCard } from "../core/cards";
+import {
+  type CardGrid,
+  emptyCard,
+  isDuplicateCard,
+  ownership,
+  parseCard,
+  pruneEmptyCards,
+} from "../core/cards";
 import { cardCurves, computeLive } from "../core/live";
 import { type CardPace, bestPace, cardPace } from "../core/pace";
 import {
@@ -435,16 +442,23 @@ function openCardsModal(autoCreate = false): void {
   $("modal").hidden = false;
   renderEditor();
 }
-$("openCards").onclick = () => openCardsModal(false);
-$("ctaAddCard").onclick = () => openCardsModal(true);
-$("closeCards").onclick = () => {
+function closeCardsModal(): void {
+  const before = grids.length;
+  grids = pruneEmptyCards(grids);
+  if (grids.length !== before) {
+    ackedWinKeys = [];
+    editing = Math.min(editing, Math.max(0, grids.length - 1));
+    saveCards();
+  }
   $("modal").hidden = true;
   render();
-};
+}
+$("openCards").onclick = () => openCardsModal(false);
+$("ctaAddCard").onclick = () => openCardsModal(true);
+$("closeCards").onclick = closeCardsModal;
 $("modal").onclick = (e) => {
   if (e.target === $("modal")) {
-    $("modal").hidden = true;
-    render();
+    closeCardsModal();
   }
 };
 $<HTMLSelectElement>("cardSel").onchange = (e) => {
@@ -466,16 +480,48 @@ $("removeCard").onclick = () => {
   render();
 };
 
-setupScanner((grid, low) => {
-  grids.push(grid);
-  lowCells.set(grid, low);
-  editing = grids.length - 1;
-  saveCards();
-  $("modal").hidden = false;
-  renderEditor();
-  render();
-});
-$("scanCard").onclick = openScanner;
+let batchFirstReviewIndex: number | null = null;
+
+setupScanner(
+  (grid, low, opts) => {
+    if (isDuplicateCard(grid, grids)) {
+      return false;
+    }
+    grids = pruneEmptyCards(grids);
+    grids.push(grid);
+    lowCells.set(grid, low);
+    const idx = grids.length - 1;
+    const hasLow = low.some((col) => col.some(Boolean));
+    if (opts.batch) {
+      if (batchFirstReviewIndex === null && hasLow) {
+        batchFirstReviewIndex = idx;
+      }
+      editing = idx;
+      saveCards();
+      render();
+    } else {
+      editing = idx;
+      saveCards();
+      $("modal").hidden = false;
+      renderEditor();
+      render();
+    }
+    return true;
+  },
+  () => {
+    if (grids.length > 0) {
+      editing = batchFirstReviewIndex ?? grids.length - 1;
+      batchFirstReviewIndex = null;
+      $("modal").hidden = false;
+      renderEditor();
+      render();
+    }
+  },
+);
+$("scanCard").onclick = () => {
+  batchFirstReviewIndex = null;
+  openScanner();
+};
 
 /* ---------- resultado ---------- */
 

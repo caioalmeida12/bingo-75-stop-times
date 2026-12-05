@@ -70,3 +70,66 @@ export function ownership(numbers: readonly number[]): boolean[] {
   }
   return own;
 }
+
+/** true quando todas as 24 casas editáveis estão vazias (ou só com espaços). */
+export function isEmptyCard(grid: readonly (readonly string[])[]): boolean {
+  for (let c = 0; c < 5; c += 1) {
+    for (let r = 0; r < 5; r += 1) {
+      if (c === 2 && r === 2) {
+        continue;
+      }
+      if ((grid[c]?.[r] ?? "").trim() !== "") {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** Remove cartelas completamente vazias, preservando a ordem das demais. */
+export function pruneEmptyCards(grids: readonly CardGrid[]): CardGrid[] {
+  return grids.filter((g) => !isEmptyCard(g));
+}
+
+/**
+ * Assinatura canônica da cartela para evitar duplicatas na câmera contínua.
+ * Devolve null se tiver menos de 18 números válidos (evita falso positivo em leitura ruim).
+ */
+export function cardSignature(grid: readonly (readonly string[])[]): string | null {
+  const parsed = parseCard(grid);
+  if (parsed.numbers.length < 18) {
+    return null;
+  }
+  return [...parsed.numbers].sort((a, b) => a - b).join(",");
+}
+
+/**
+ * Detecta se `candidate` é duplicata de alguma cartela já existente (mesma cartela física),
+ * tolerando até 4 divergências de leitura OCR (>= 20 números em comum entre 24).
+ */
+export function isDuplicateCard(
+  candidate: readonly (readonly string[])[],
+  existing: readonly (readonly (readonly string[])[])[],
+): boolean {
+  const cand = parseCard(candidate).numbers;
+  if (cand.length < 18) {
+    return false;
+  }
+  const threshold = Math.min(20, cand.length);
+  for (const other of existing) {
+    const otherSet = new Set(parseCard(other).numbers);
+    if (otherSet.size < threshold) {
+      continue;
+    }
+    let overlap = 0;
+    for (const n of cand) {
+      if (otherSet.has(n)) {
+        overlap += 1;
+      }
+    }
+    if (overlap >= threshold) {
+      return true;
+    }
+  }
+  return false;
+}

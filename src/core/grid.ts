@@ -403,3 +403,22 @@ export function detectGrid(gray: Uint8Array, w: number, h: number): GridDetectio
   }
   return null;
 }
+
+/** true quando os 4 cantos entre duas detecções se moveram no máximo `maxShift` pixels. */
+export function quadStable(
+  a: readonly [Point, Point, Point, Point],
+  b: readonly [Point, Point, Point, Point],
+  maxShift: number,
+): boolean {
+  for (let i = 0; i < 4; i += 1) {
+    const pa = a[i];
+    const pb = b[i];
+    if (!pa || !pb) {
+      return false;
+    }
+    if (Math.hypot(pa.x - pb.x, pa.y - pb.y) > maxShift) {
+      return false;
+    }
+  }
+  return true;
+}

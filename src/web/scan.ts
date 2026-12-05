@@ -1,5 +1,5 @@
 import type { CardGrid } from "../core/cards";
-import { detectGrid } from "../core/grid";
+import { detectGrid, quadStable } from "../core/grid";
 import {
   type Point,
   type Quad,
@@ -27,7 +27,22 @@ interface TesseractNS {
   createWorker(lang: string, oem: number, opts: Record<string, unknown>): Promise<OcrWorker>;
 }
 
+interface OcrJob {
+  gray: Uint8Array;
+  w: number;
+  h: number;
+  quad: Quad;
+}
+
+interface ManualJob {
+  canvas: HTMLCanvasElement;
+  gray: Uint8Array;
+}
+
 const MAX_SIDE = 1600;
+const LIVE_DETECT_SIDE = 420;
+const LIVE_INTERVAL_MS = 280;
+const CAPTURE_COOLDOWN_MS = 1800;
 const CELL_H = 96;
 const MIN_AREA = 1600;
 
@@ -50,12 +65,33 @@ let drag: { kind: "corner"; i: number } | { kind: "move"; start: Point; orig: Qu
 let workerPromise: Promise<OcrWorker> | null = null;
 let currentPsm = 8;
 let busy = false;
-let onDone: ((grid: CardGrid, low: boolean[][]) => void) | null = null;
+let onDone: ((grid: CardGrid, low: boolean[][], opts: { batch: boolean }) => boolean) | null = null;
+let onBatchEnd: (() => void) | null = null;
+
+/* ---------- estado da câmera contínua e fila de OCR ---------- */
+
+let liveStream: MediaStream | null = null;
+let liveTimer: number | null = null;
+let lastQuad: Quad | null = null;
+let stableFrames = 0;
+let lastCaptureAt = 0;
+let ocrQueue: OcrJob[] = [];
+let manualQueue: ManualJob[] = [];
+let queueRunning = false;
+let batchCaptured = 0;
+let batchAdded = 0;
+let batchDuplicates = 0;
+let sessionHadBatch = false;
 
 /* ---------- leitor (tesseract.js, servido junto com o site) ---------- */
 
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing) {
+      resolve();
+      return;
+    }
     const s = document.createElement("script");
     s.src = src;
     s.onload = () => resolve();
@@ -100,10 +136,31 @@ function dropWorker(): void {
   p?.then((w) => w.terminate()).catch(() => undefined);
 }
 
-/* ---------- imagem e moldura ---------- */
+/* ---------- imagem, moldura e lupa ---------- */
 
 function setStatus(text: string): void {
   $("scanStatus").textContent = text;
+}
+
+function updateBatchBar(): void {
+  const bar = $("batchBar");
+  const pending = ocrQueue.length + (queueRunning ? 1 : 0);
+  if (batchCaptured === 0 && pending === 0 && manualQueue.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+  const parts = [`Capturadas: ${batchCaptured}`, `Salvas: ${batchAdded}`];
+  if (pending > 0) {
+    parts.push(`Lendo: ${pending}`);
+  }
+  if (batchDuplicates > 0) {
+    parts.push(`Repetidas: ${batchDuplicates}`);
+  }
+  if (manualQueue.length > 0) {
+    parts.push(`P/ ajustar: ${manualQueue.length}`);
+  }
+  bar.textContent = parts.join(" · ");
+  bar.hidden = false;
 }
 
 function defaultQuad(w: number, h: number): Quad {
@@ -216,10 +273,8 @@ function drawLoupe(
   g.fillStyle = "#0f172a";
   g.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
 
-  // Desenha a imagem ampliada centralizada em `p`
   g.drawImage(src, cx - p.x * zoom, cy - p.y * zoom, W * zoom, H * zoom);
 
-  // Projeta as duas arestas adjacentes ao canto arrastado dentro da lupa
   const prev = q[(cornerIdx + 3) % 4];
   const next = q[(cornerIdx + 1) % 4];
   if (prev && next) {
@@ -232,7 +287,6 @@ function drawLoupe(
     g.stroke();
   }
 
-  // Mira central de alta visibilidade
   const arm = Math.max(10, Math.round(radius * 0.22));
   g.strokeStyle = "rgba(15, 23, 42, 0.85)";
   g.lineWidth = Math.max(3, lw * 1.4);
@@ -253,7 +307,6 @@ function drawLoupe(
   g.stroke();
   g.restore();
 
-  // Aro externo da lupa
   g.save();
   g.beginPath();
   g.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -337,7 +390,9 @@ function setupCanvas(): void {
   view.onpointercancel = end;
 }
 
-async function loadFile(file: File): Promise<void> {
+async function decodeFileToCanvas(
+  file: File,
+): Promise<{ canvas: HTMLCanvasElement; gray: Uint8Array }> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const im = new Image();
@@ -349,33 +404,74 @@ async function loadFile(file: File): Promise<void> {
     cv.height = Math.max(1, Math.round(im.naturalHeight * s));
     const g = ctx2d(cv, true);
     g.drawImage(im, 0, 0, cv.width, cv.height);
-    gray = toGray(g.getImageData(0, 0, cv.width, cv.height).data);
-    image = cv;
+    return { canvas: cv, gray: toGray(g.getImageData(0, 0, cv.width, cv.height).data) };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
-  const view = $<HTMLCanvasElement>("scanCanvas");
-  view.width = image.width;
-  view.height = image.height;
-  view.hidden = false;
+}
 
-  let found: Quad | null = null;
-  try {
-    found = detectGrid(gray, image.width, image.height)?.quad ?? null;
-  } catch {
-    found = null;
-  }
-  quad = found ?? defaultQuad(image.width, image.height);
+function showManualCanvas(cv: HTMLCanvasElement, gr: Uint8Array, found: Quad | null): void {
+  image = cv;
+  gray = gr;
+  const view = $<HTMLCanvasElement>("scanCanvas");
+  view.width = cv.width;
+  view.height = cv.height;
+  view.hidden = false;
+  quad = found ?? defaultQuad(cv.width, cv.height);
   draw();
   $<HTMLButtonElement>("scanRead").disabled = false;
   setStatus(
     found
-      ? "Grade detectada automaticamente. Confira se as linhas amarelas passam sobre as pretas; se não, arraste os cantos."
+      ? "Grade detectada automaticamente. Confira se as linhas amarelas passam sobre a grade; se precisar, arraste os cantos."
       : "Não achei a grade sozinho. Arraste cada canto amarelo até o canto dos 25 quadrados (sem as letras B-I-N-G-O).",
   );
 }
 
-/* ---------- leitura ---------- */
+async function loadFiles(files: readonly File[]): Promise<void> {
+  stopLiveCamera();
+  if (files.length === 1 && files[0]) {
+    const { canvas, gray: gr } = await decodeFileToCanvas(files[0]);
+    let found: Quad | null = null;
+    try {
+      found = detectGrid(gr, canvas.width, canvas.height)?.quad ?? null;
+    } catch {
+      found = null;
+    }
+    showManualCanvas(canvas, gr, found);
+    return;
+  }
+
+  // Lote da galeria (2+ imagens): detecta e envia para a fila de OCR automaticamente
+  sessionHadBatch = true;
+  $<HTMLCanvasElement>("scanCanvas").hidden = true;
+  $<HTMLButtonElement>("scanRead").disabled = true;
+  setStatus(`Processando ${files.length} imagens da galeria…`);
+  for (const file of files) {
+    try {
+      const { canvas, gray: gr } = await decodeFileToCanvas(file);
+      const found = detectGrid(gr, canvas.width, canvas.height)?.quad ?? null;
+      batchCaptured += 1;
+      if (found) {
+        ocrQueue.push({ gray: gr, w: canvas.width, h: canvas.height, quad: found });
+      } else {
+        manualQueue.push({ canvas, gray: gr });
+      }
+      updateBatchBar();
+      void processOcrQueue();
+    } catch {
+      // ignora arquivo corrompido e continua o lote
+    }
+  }
+  if (manualQueue.length > 0 && !image) {
+    const next = manualQueue.shift();
+    if (next) {
+      updateBatchBar();
+      showManualCanvas(next.canvas, next.gray, null);
+    }
+  }
+}
+
+/* ---------- leitura OCR (única e em fila) ---------- */
 
 function toCanvas(data: Uint8Array, w: number, h: number): HTMLCanvasElement {
   const cv = document.createElement("canvas");
@@ -394,6 +490,87 @@ function toCanvas(data: Uint8Array, w: number, h: number): HTMLCanvasElement {
   return cv;
 }
 
+async function runOcrJob(
+  job: OcrJob,
+  onProgress?: (done: number) => void,
+): Promise<{ grid: CardGrid; low: boolean[][] }> {
+  const worker = await getWorker();
+  const h = squareToQuad(job.quad);
+  const outH = CELL_H;
+  const outW = clamp(Math.round(outH * cellAspect(job.quad)), 48, 192);
+  const readings: RawReading[][][] = Array.from({ length: 5 }, () =>
+    Array.from({ length: 5 }, () => [] as RawReading[]),
+  );
+  let done = 0;
+  for (let c = 0; c < 5; c += 1) {
+    for (let r = 0; r < 5; r += 1) {
+      if (c === 2 && r === 2) {
+        continue;
+      }
+      const list = readings[c]?.[r];
+      for (const v of VARIANTS) {
+        const cell = warpCell(job.gray, job.w, job.h, h, r, c, outW, outH, v.inset);
+        const ink = prepareInk(binarizeVariant(cell, outW, outH, v.mode), outW, outH);
+        if (!ink) {
+          continue;
+        }
+        const psm = suggestPsm(ink.ratio);
+        if (psm !== currentPsm) {
+          await worker.setParameters({ tessedit_pageseg_mode: String(psm) });
+          currentPsm = psm;
+        }
+        const res = await worker.recognize(toCanvas(ink.data, ink.w, ink.h));
+        list?.push({ text: res.data.text, conf: res.data.confidence });
+      }
+      done += 1;
+      onProgress?.(done);
+    }
+  }
+  return resolveGrid(readings);
+}
+
+async function processOcrQueue(): Promise<void> {
+  if (queueRunning) {
+    return;
+  }
+  queueRunning = true;
+  updateBatchBar();
+  try {
+    while (ocrQueue.length > 0) {
+      const job = ocrQueue.shift();
+      if (!job) {
+        break;
+      }
+      updateBatchBar();
+      const { grid, low } = await runOcrJob(job, (done) => {
+        setStatus(`Lendo fila em segundo plano… ${done}/24`);
+      });
+      const added = onDone?.(grid, low, { batch: true }) ?? true;
+      if (added) {
+        batchAdded += 1;
+      } else {
+        batchDuplicates += 1;
+      }
+      updateBatchBar();
+    }
+    if (!liveStream && manualQueue.length === 0 && batchCaptured > 0) {
+      setStatus(
+        `Lote concluído: ${batchAdded} cartela${batchAdded === 1 ? "" : "s"} salva${batchAdded === 1 ? "" : "s"}. Toque em Concluir para revisar.`,
+      );
+    } else if (liveStream) {
+      setStatus("Aponte para a próxima cartela…");
+    }
+  } catch (err) {
+    setStatus(
+      `Falha na leitura: ${err instanceof Error ? err.message : String(err)}. ` +
+        "Na primeira vez o leitor precisa de internet.",
+    );
+  } finally {
+    queueRunning = false;
+    updateBatchBar();
+  }
+}
+
 async function readCard(): Promise<void> {
   if (!image || !gray || busy) {
     return;
@@ -406,41 +583,37 @@ async function readCard(): Promise<void> {
   $<HTMLButtonElement>("scanRead").disabled = true;
   try {
     setStatus("Preparando o leitor…");
-    const worker = await getWorker();
-    const h = squareToQuad(quad);
-    const outH = CELL_H;
-    const outW = clamp(Math.round(outH * cellAspect(quad)), 48, 192);
-    const readings: RawReading[][][] = Array.from({ length: 5 }, () =>
-      Array.from({ length: 5 }, () => [] as RawReading[]),
+    const { grid, low } = await runOcrJob(
+      { gray, w: image.width, h: image.height, quad: cloneQuad(quad) },
+      (done) => setStatus(`Lendo… ${done}/24`),
     );
-    let done = 0;
-    for (let c = 0; c < 5; c += 1) {
-      for (let r = 0; r < 5; r += 1) {
-        if (c === 2 && r === 2) {
-          continue;
-        }
-        const list = readings[c]?.[r];
-        for (const v of VARIANTS) {
-          const cell = warpCell(gray, image.width, image.height, h, r, c, outW, outH, v.inset);
-          const ink = prepareInk(binarizeVariant(cell, outW, outH, v.mode), outW, outH);
-          if (!ink) {
-            continue;
-          }
-          const psm = suggestPsm(ink.ratio);
-          if (psm !== currentPsm) {
-            await worker.setParameters({ tessedit_pageseg_mode: String(psm) });
-            currentPsm = psm;
-          }
-          const res = await worker.recognize(toCanvas(ink.data, ink.w, ink.h));
-          list?.push({ text: res.data.text, conf: res.data.confidence });
-        }
-        done += 1;
-        setStatus(`Lendo… ${done}/24`);
+    const hasMoreManual = manualQueue.length > 0 || sessionHadBatch;
+    const added = onDone?.(grid, low, { batch: hasMoreManual }) ?? true;
+    if (hasMoreManual) {
+      if (added) {
+        batchAdded += 1;
+      } else {
+        batchDuplicates += 1;
+      }
+      updateBatchBar();
+      const next = manualQueue.shift();
+      if (next) {
+        updateBatchBar();
+        showManualCanvas(next.canvas, next.gray, null);
+      } else {
+        image = null;
+        gray = null;
+        $<HTMLCanvasElement>("scanCanvas").hidden = true;
+        setStatus("Todas as cartelas ajustadas! Toque em Concluir para revisar.");
+      }
+    } else {
+      if (!added) {
+        setStatus("Essa cartela já está cadastrada (duplicata ignorada).");
+        $<HTMLButtonElement>("scanRead").disabled = false;
+      } else {
+        closeScanner();
       }
     }
-    const { grid, low } = resolveGrid(readings);
-    closeScanner();
-    onDone?.(grid, low);
   } catch (err) {
     setStatus(
       `Não consegui ler: ${err instanceof Error ? err.message : String(err)}. ` +
@@ -452,19 +625,230 @@ async function readCard(): Promise<void> {
   }
 }
 
+/* ---------- câmera contínua (getUserMedia + overlay ao vivo) ---------- */
+
+function flashLive(): void {
+  const el = $("liveFlash");
+  el.hidden = false;
+  window.setTimeout(() => {
+    el.hidden = true;
+  }, 130);
+}
+
+function drawLiveOverlay(q: Quad | null, stable: boolean, vw: number, vh: number): void {
+  const ov = $<HTMLCanvasElement>("scanOverlay");
+  if (ov.width !== vw || ov.height !== vh) {
+    ov.width = vw;
+    ov.height = vh;
+  }
+  const g = ctx2d(ov);
+  g.clearRect(0, 0, vw, vh);
+  if (!q) {
+    return;
+  }
+  const lw = Math.max(3, vw / 180);
+  g.lineWidth = lw;
+  g.strokeStyle = stable ? "#22c55e" : "#facc15";
+  g.fillStyle = stable ? "rgba(34, 197, 94, 0.16)" : "rgba(250, 204, 21, 0.10)";
+  g.beginPath();
+  q.forEach((p, i) => {
+    if (i === 0) {
+      g.moveTo(p.x, p.y);
+    } else {
+      g.lineTo(p.x, p.y);
+    }
+  });
+  g.closePath();
+  g.fill();
+  g.stroke();
+}
+
+function captureLiveFrame(detectedQuad: Quad | null): void {
+  const video = $<HTMLVideoElement>("scanVideo");
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw < 40 || vh < 40) {
+    return;
+  }
+  const s = Math.min(1, MAX_SIDE / Math.max(vw, vh));
+  const cv = document.createElement("canvas");
+  cv.width = Math.max(1, Math.round(vw * s));
+  cv.height = Math.max(1, Math.round(vh * s));
+  const g = ctx2d(cv, true);
+  g.drawImage(video, 0, 0, cv.width, cv.height);
+  const gr = toGray(g.getImageData(0, 0, cv.width, cv.height).data);
+
+  let finalQuad: Quad | null = null;
+  if (detectedQuad) {
+    finalQuad = detectedQuad.map((p) => ({ x: p.x * s, y: p.y * s })) as Quad;
+  } else {
+    try {
+      finalQuad = detectGrid(gr, cv.width, cv.height)?.quad ?? null;
+    } catch {
+      finalQuad = null;
+    }
+  }
+
+  lastCaptureAt = Date.now();
+  stableFrames = 0;
+  lastQuad = null;
+  sessionHadBatch = true;
+  batchCaptured += 1;
+  flashLive();
+  navigator.vibrate?.(35);
+
+  if (finalQuad) {
+    ocrQueue.push({ gray: gr, w: cv.width, h: cv.height, quad: finalQuad });
+    setStatus("Capturada! Aponte para a próxima cartela…");
+    void processOcrQueue();
+  } else {
+    manualQueue.push({ canvas: cv, gray: gr });
+    setStatus("Capturada (sem grade automática — poderá ajustar ao parar a câmera).");
+  }
+  updateBatchBar();
+}
+
+function liveTick(): void {
+  if (!liveStream) {
+    return;
+  }
+  const video = $<HTMLVideoElement>("scanVideo");
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw < 40 || vh < 40) {
+    return;
+  }
+
+  const s = Math.min(1, LIVE_DETECT_SIDE / Math.max(vw, vh));
+  const dw = Math.max(1, Math.round(vw * s));
+  const dh = Math.max(1, Math.round(vh * s));
+  const tmp = document.createElement("canvas");
+  tmp.width = dw;
+  tmp.height = dh;
+  const tg = ctx2d(tmp, true);
+  tg.drawImage(video, 0, 0, dw, dh);
+  const gr = toGray(tg.getImageData(0, 0, dw, dh).data);
+
+  let found: Quad | null = null;
+  try {
+    const det = detectGrid(gr, dw, dh);
+    if (det) {
+      const inv = 1 / s;
+      found = det.quad.map((p) => ({ x: p.x * inv, y: p.y * inv })) as Quad;
+    }
+  } catch {
+    found = null;
+  }
+
+  if (!found) {
+    lastQuad = null;
+    stableFrames = 0;
+    drawLiveOverlay(null, false, vw, vh);
+    return;
+  }
+
+  const maxShift = Math.min(vw, vh) * 0.035;
+  if (lastQuad && quadStable(lastQuad, found, maxShift)) {
+    stableFrames += 1;
+  } else {
+    stableFrames = 1;
+  }
+  lastQuad = found;
+  const isStable = stableFrames >= 2;
+  drawLiveOverlay(found, isStable, vw, vh);
+
+  const autoOn = $<HTMLInputElement>("scanAuto").checked;
+  const cooledDown = Date.now() - lastCaptureAt >= CAPTURE_COOLDOWN_MS;
+  if (autoOn && isStable && cooledDown) {
+    captureLiveFrame(found);
+  }
+}
+
+async function startLiveCamera(): Promise<void> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("Câmera ao vivo não suportada neste navegador. Use Foto única ou Galeria.");
+    return;
+  }
+  stopLiveCamera();
+  image = null;
+  gray = null;
+  $<HTMLCanvasElement>("scanCanvas").hidden = true;
+  $<HTMLButtonElement>("scanRead").disabled = true;
+  setStatus("Abrindo câmera traseira…");
+  try {
+    liveStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+      },
+      audio: false,
+    });
+    const video = $<HTMLVideoElement>("scanVideo");
+    video.srcObject = liveStream;
+    await video.play();
+    $("liveBox").hidden = false;
+    $("liveControls").hidden = false;
+    $("scanLiveBtn").hidden = true;
+    lastQuad = null;
+    stableFrames = 0;
+    setStatus("Aponte para a cartela. Quando a moldura ficar verde, ela captura sozinha!");
+    liveTimer = window.setInterval(liveTick, LIVE_INTERVAL_MS);
+  } catch {
+    stopLiveCamera();
+    setStatus("Permissão de câmera negada ou indisponível. Use Foto única ou Galeria.");
+  }
+}
+
+function stopLiveCamera(): void {
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer);
+    liveTimer = null;
+  }
+  if (liveStream) {
+    for (const track of liveStream.getTracks()) {
+      track.stop();
+    }
+    liveStream = null;
+  }
+  const video = $<HTMLVideoElement>("scanVideo");
+  video.srcObject = null;
+  $("liveBox").hidden = true;
+  $("liveControls").hidden = true;
+  $("scanLiveBtn").hidden = false;
+  lastQuad = null;
+  stableFrames = 0;
+
+  if (manualQueue.length > 0 && !image) {
+    const next = manualQueue.shift();
+    if (next) {
+      updateBatchBar();
+      showManualCanvas(next.canvas, next.gray, null);
+    }
+  }
+}
+
 /* ---------- abrir e fechar ---------- */
 
 export function openScanner(): void {
+  stopLiveCamera();
   image = null;
   gray = null;
+  ocrQueue = [];
+  manualQueue = [];
+  batchCaptured = 0;
+  batchAdded = 0;
+  batchDuplicates = 0;
+  sessionHadBatch = false;
+  updateBatchBar();
   $<HTMLCanvasElement>("scanCanvas").hidden = true;
   $<HTMLButtonElement>("scanRead").disabled = true;
   $("scanModal").hidden = false;
   setStatus("Preparando o leitor…");
   getWorker()
     .then(() => {
-      if (!image) {
-        setStatus("Leitor pronto (funciona offline). Tire uma foto da cartela.");
+      if (!image && !liveStream && batchCaptured === 0) {
+        setStatus("Leitor pronto (funciona offline). Toque em Câmera contínua ou escolha fotos.");
       }
     })
     .catch(() => {
@@ -473,22 +857,47 @@ export function openScanner(): void {
 }
 
 function closeScanner(): void {
+  stopLiveCamera();
+  const hadBatch = sessionHadBatch;
+  ocrQueue = [];
+  manualQueue = [];
   $("scanModal").hidden = true;
   image = null;
   gray = null;
   dropWorker();
+  if (hadBatch) {
+    onBatchEnd?.();
+  }
 }
 
-export function setupScanner(callback: (grid: CardGrid, low: boolean[][]) => void): void {
+export function setupScanner(
+  callback: (grid: CardGrid, low: boolean[][], opts: { batch: boolean }) => boolean,
+  batchEndCallback?: () => void,
+): void {
   onDone = callback;
+  onBatchEnd = batchEndCallback ?? null;
   setupCanvas();
+  $("scanLiveBtn").onclick = () => {
+    void startLiveCamera();
+  };
+  $("scanSnap").onclick = () => {
+    captureLiveFrame(lastQuad);
+  };
+  $("scanStopLive").onclick = () => {
+    stopLiveCamera();
+    if (ocrQueue.length > 0 || queueRunning) {
+      setStatus("Câmera parada. Terminando leitura da fila…");
+    } else if (batchCaptured > 0 && !image) {
+      setStatus("Toque em Concluir para revisar as cartelas lidas.");
+    }
+  };
   for (const id of ["scanTake", "scanPick"]) {
     const input = $<HTMLInputElement>(id);
     input.onchange = () => {
-      const file = input.files?.[0];
+      const files = input.files ? [...input.files] : [];
       input.value = "";
-      if (file) {
-        loadFile(file).catch(() => setStatus("Não consegui abrir essa imagem."));
+      if (files.length > 0) {
+        loadFiles(files).catch(() => setStatus("Não consegui abrir essa imagem."));
       }
     };
   }

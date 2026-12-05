@@ -859,6 +859,27 @@ svg { width: 100%; flex: 1; min-height: 110px; }
   gap: 6px;
 }
 #scanCanvas { width: 100%; height: auto; touch-action: none; border-radius: var(--radius-md); border: 1px solid var(--border); }
+.scan-modes { display: flex; flex-direction: column; gap: 6px; }
+.live-box {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+}
+.live-box video { display: block; width: 100%; height: auto; max-height: 46dvh; object-fit: cover; }
+.live-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.live-flash { position: absolute; inset: 0; background: #fff; opacity: .75; pointer-events: none; }
+.batch-bar {
+  font-size: .8rem;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
 .editgrid input[data-low="1"] { background: #fde68a; color: #0f172a; border-color: var(--warn); }
 
 /* Mobile & portrait layout */
@@ -1056,17 +1077,31 @@ svg { width: 100%; flex: 1; min-height: 110px; }
 
 <div id="scanModal" class="modal" hidden>
   <div class="dialog">
-    <h2 class="dialog-title">Ler cartela pela câmera</h2>
-    <div class="small">Fotografe a cartela de frente, com boa luz e sem reflexo. Depois ajuste a moldura amarela só sobre os 25 quadrados (sem as letras B-I-N-G-O): arraste os cantos ou o meio.</div>
-    <div class="row">
-      <label class="btn">📷 Tirar foto <input id="scanTake" type="file" accept="image/*" capture="environment" hidden></label>
-      <label class="btn">🖼 Escolher imagem <input id="scanPick" type="file" accept="image/*" hidden></label>
+    <h2 class="dialog-title">Ler cartelas pela câmera</h2>
+    <div class="small">Use <b>Câmera contínua</b> para apontar para várias cartelas em sequência (captura automática + leitura em fila), ou escolha uma ou várias fotos.</div>
+    <div class="scan-modes">
+      <button id="scanLiveBtn" class="btn-primary" style="width:100%">▶ Câmera contínua</button>
+      <div class="row" style="width:100%">
+        <label class="btn" style="flex:1">📷 Foto única <input id="scanTake" type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="btn" style="flex:1">🖼 Galeria (1+) <input id="scanPick" type="file" accept="image/*" multiple hidden></label>
+      </div>
     </div>
+    <div id="liveBox" class="live-box" hidden>
+      <video id="scanVideo" autoplay playsinline muted></video>
+      <canvas id="scanOverlay"></canvas>
+      <div id="liveFlash" class="live-flash" hidden></div>
+    </div>
+    <div id="liveControls" class="row" hidden>
+      <label class="small" style="width:auto;gap:6px"><input id="scanAuto" type="checkbox" checked style="min-height:auto;width:18px;height:18px"> Auto</label>
+      <button id="scanSnap" class="btn-primary" style="flex:1">📸 Capturar</button>
+      <button id="scanStopLive" class="btn-ghost">Parar</button>
+    </div>
+    <div id="batchBar" class="batch-bar" hidden></div>
     <canvas id="scanCanvas" hidden></canvas>
     <div id="scanStatus" class="small"></div>
     <div class="row">
       <button id="scanRead" class="btn-primary" disabled>Ler cartela</button>
-      <button id="scanClose" class="btn-ghost">Cancelar</button>
+      <button id="scanClose" class="btn-ghost">Concluir</button>
     </div>
   </div>
 </div>

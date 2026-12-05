@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bestLattice, detectGrid, findPeaks, runProfile } from "../src/core/grid";
+import { bestLattice, detectGrid, findPeaks, quadStable, runProfile } from "../src/core/grid";
 import { loadPngGray } from "./png";
 
 const W = 320;
@@ -193,5 +193,28 @@ describe("escolha das 6 linhas", () => {
   test("duas linhas faltando: desiste", () => {
     const peaks = lattice.filter((p) => p.pos !== 180 && p.pos !== 220);
     expect(bestLattice(peaks, 6, 400)).toBeNull();
+  });
+
+  test("quadStable valida estabilidade dos 4 cantos dentro da tolerância", () => {
+    const q1 = [
+      { x: 10, y: 10 },
+      { x: 110, y: 10 },
+      { x: 110, y: 110 },
+      { x: 10, y: 110 },
+    ] as const;
+    const q2 = [
+      { x: 12, y: 11 },
+      { x: 109, y: 12 },
+      { x: 112, y: 108 },
+      { x: 11, y: 112 },
+    ] as const;
+    const q3 = [
+      { x: 25, y: 10 },
+      { x: 110, y: 10 },
+      { x: 110, y: 110 },
+      { x: 10, y: 110 },
+    ] as const;
+    expect(quadStable(q1, q2, 5)).toBe(true);
+    expect(quadStable(q1, q3, 5)).toBe(false);
   });
 });
